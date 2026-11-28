@@ -28797,3 +28797,4899 @@ window.registerCardScripts = window.registerCardScripts || function (map) {
     if (typeof window.registerCardScripts === 'function') window.registerCardScripts(S);
     else window.UACardScripts = Object.assign(window.UACardScripts || {}, S);
 })();
+
+
+// ===== Phase 3B Batch 1: YYH (28) + GNT (28) =====
+(function () {
+    const S = {};
+    const fieldTops = (e) => e.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot');
+    const frontTops = (e) => e.getSlotTopCards('#my-front-line .slot');
+    const energyTops = (e) => e.getSlotTopCards('#my-energy-line .slot');
+    const handCards = () => Array.from(document.querySelectorAll('#my-hand-area .card'));
+    const outsideCards = () => Array.from(document.querySelectorAll('#my-outside-area .card'));
+    const deckCards = () => Array.from(document.querySelectorAll('#my-deck-area .card'));
+    const emptySlots = (sel) => Array.from(document.querySelectorAll(sel)).filter(s => s.querySelectorAll('.card').length === 0);
+    const hasTrait = (d, t) => Array.isArray(d?.traits) && d.traits.some(x => String(x).includes(t));
+    const matchesName = (d, target) => {
+        if (!d || !target) return false;
+        if ((d.name || '').includes(target)) return true;
+        const sc = window.UACardScripts?.[d.id];
+        if (Array.isArray(sc?.aliasNames) && sc.aliasNames.some(a => a.includes(target))) return true;
+        return !!(d.effectText && d.effectText.includes(`〈${target}〉としても扱う`));
+    };
+
+    function moveToDeckBottom(cardEl) {
+        const deck = document.getElementById('my-deck-area');
+        if (!deck || !cardEl) return;
+        const prev = cardEl.parentElement;
+        cardEl.classList.remove('rest');
+        cardEl.classList.add('is-flipped');
+        cardEl.style.position = 'absolute';
+        deck.insertBefore(cardEl, deck.firstChild);
+        if (prev) recalcStacking(prev);
+        recalcStacking(deck);
+        updateSlotCounts();
+        broadcastMyState();
+    }
+
+    function placeFaceDownUnder(cardEl, slot) {
+        if (!cardEl || !slot) return;
+        const prev = cardEl.parentElement;
+        cardEl.classList.remove('rest');
+        cardEl.classList.add('is-flipped');
+        cardEl.style.position = 'absolute';
+        slot.insertBefore(cardEl, slot.firstChild);
+        if (prev) recalcStacking(prev);
+        recalcStacking(slot);
+        updateSlotCounts();
+        broadcastMyState();
+    }
+
+    function getFaceDownUnderOfSlot(slot) {
+        if (!slot) return [];
+        const cards = Array.from(slot.querySelectorAll('.card'));
+        const top = cards[cards.length - 1];
+        return cards.filter(c => c !== top && c.classList.contains('is-flipped'));
+    }
+
+    function moveCardStackToOtherLine(cardEl, toFront) {
+        const src = cardEl?.parentElement;
+        if (!src) return false;
+        const dst = emptySlots(toFront ? '#my-front-line .slot' : '#my-energy-line .slot')[0];
+        if (!dst) return false;
+        Array.from(src.querySelectorAll('.card')).forEach(x => dst.appendChild(x));
+        recalcStacking(src);
+        recalcStacking(dst);
+        broadcastMyState();
+        return true;
+    }
+
+    function pickOppFront(engine, srcEl, opts, cb) {
+        const list = engine.getSlotTopCards('#opp-front-line .slot').filter(c => {
+            if (engine.isOppCardUntargetable(c, srcEl)) return false;
+            const d = engine.getCardDef(c);
+            if (d?.type !== 'CHARACTER') return false;
+            if (opts.maxBp != null && engine.getEffectiveCardBp(c) > opts.maxBp) return false;
+            return true;
+        });
+        if (list.length === 0) { cb([]); return; }
+        engine.promptModal({
+            title: opts.title, desc: opts.desc, cards: list,
+            selectCount: opts.max || 1, upTo: (opts.min || 0) === 0,
+            onConfirm: (sel) => cb(sel)
+        });
+    }
+
+    function playOrRaidCard(engine, chosen, opts, done) {
+        const d = engine.getCardDef(chosen);
+        const raidBases = opts.allowRaid ? fieldTops(engine).filter(c => engine.canRaidOntoSlot(d, c.parentElement)) : [];
+        const freeSlots = emptySlots(opts.energyOnly ? '#my-energy-line .slot' : '#my-front-line .slot, #my-energy-line .slot');
+        const doNormal = () => {
+            if (freeSlots.length === 0) { done(false); return; }
+            const slot = freeSlots[0];
+            const prev = chosen.parentElement;
+            chosen.classList.remove('is-flipped');
+            if (opts.active) chosen.classList.remove('rest');
+            else chosen.classList.add('rest');
+            chosen.style.position = 'absolute';
+            slot.appendChild(chosen);
+            if (prev) recalcStacking(prev);
+            recalcStacking(slot);
+            const rt = engine.getRuntime(chosen);
+            rt.enteredThisTurn = true;
+            rt.enteredByEffect = true;
+            engine.recordCardEntered(chosen, d, prev?.id || '');
+            updateSlotCounts();
+            broadcastMyState();
+            engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true));
+        };
+        const doRaid = () => {
+            engine.promptModal({
+                title: `選擇【${d?.name}】的レイド元`, desc: '請選擇 1 張レイド元角色：',
+                cards: raidBases, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(false); return; }
+                    const baseCard = sel[0];
+                    const baseSlot = baseCard.parentElement;
+                    const prev = chosen.parentElement;
+                    chosen.classList.remove('is-flipped', 'rest');
+                    chosen.style.position = 'absolute';
+                    baseSlot.appendChild(chosen);
+                    if (prev) recalcStacking(prev);
+                    recalcStacking(baseSlot);
+                    const baseScr = engine.getCardScript(baseCard);
+                    if (!engine.isCardSilenced(baseCard) && baseScr && typeof baseScr.onRaided === 'function') {
+                        baseScr.onRaided(engine, baseCard, chosen);
+                    }
+                    const rt = engine.getRuntime(chosen);
+                    rt.isRaided = true;
+                    rt.enteredThisTurn = true;
+                    rt.enteredByEffect = true;
+                    engine.recordCardEntered(chosen, d, prev?.id || '');
+                    const finishRaid = () => {
+                        updateSlotCounts();
+                        broadcastMyState();
+                        engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true));
+                    };
+                    if (baseSlot.closest('#my-energy-line') && emptySlots('#my-front-line .slot').length > 0) {
+                        engine.promptModal({
+                            title: 'レイド移動至前線', desc: '是否移動至フロントL？', cards: [chosen],
+                            customButtons: [
+                                { label: '移動至フロントL', color: '#4f9678', onClick: () => { moveCardStackToOtherLine(chosen, true); finishRaid(); } },
+                                { label: '留在能源L', color: '#7f8c8d', onClick: finishRaid }
+                            ]
+                        });
+                    } else {
+                        finishRaid();
+                    }
+                }
+            });
+        };
+        if (raidBases.length > 0 && freeSlots.length > 0 && !opts.raidOnly) {
+            engine.promptModal({
+                title: `選擇【${d?.name}】登場方式`, desc: '以レイド登場，或一般登場？', cards: [chosen],
+                customButtons: [
+                    { label: '以レイド登場', color: '#e67e22', onClick: doRaid },
+                    { label: opts.active ? '一般登場（アクティブ）' : '一般登場（レスト）', color: '#4f9678', onClick: doNormal }
+                ]
+            });
+        } else if (raidBases.length > 0 && (opts.raidOnly || freeSlots.length === 0)) {
+            doRaid();
+        } else if (!opts.raidOnly) {
+            doNormal();
+        } else {
+            done(false);
+        }
+    }
+
+    // Helper for YYH-1-050 コエンマ ("choose 1" -> "choose 2")
+    function offerChooseOneOrTwo(engine, cardEl, title, options, done) {
+        const koenmas = engine.isMyTurn ? fieldTops(engine).filter(c => {
+            if (c.classList.contains('rest') || engine.isCardSilenced(c)) return false;
+            return engine.getCardDef(c)?.id === 'UA21BT/YYH-1-050' && getFaceDownUnderOfSlot(c.parentElement).length > 0;
+        }) : [];
+        const runSingle = () => {
+            const btns = options.map(o => ({ label: o.label, color: o.color || '#4f9678', onClick: () => o.run(done) }));
+            engine.promptModal({ title, desc: '請選擇 1 項效果：', cards: [cardEl], customButtons: btns });
+        };
+        if (koenmas.length === 0 || options.length < 2) { runSingle(); return; }
+        engine.promptModal({
+            title: `${title}（〈コエンマ〉增幅）`, desc: '是否橫置〈コエンマ〉並棄置其下 1 張裡側卡，改為 2 項全部發動？',
+            cards: [koenmas[0], cardEl],
+            customButtons: [
+                {
+                    label: '發動〈コエンマ〉（2 項全選）', color: '#e67e22',
+                    onClick: () => {
+                        const k = koenmas[0];
+                        k.classList.add('rest');
+                        const u = getFaceDownUnderOfSlot(k.parentElement)[0];
+                        if (u) engine.moveCardToZone(u, document.getElementById('my-outside-area'));
+                        broadcastMyState();
+                        options[0].run(() => options[1].run(done));
+                    }
+                },
+                { label: '一般選擇 1 項', color: '#4f9678', onClick: runSingle }
+            ]
+        });
+    }
+
+    // ==================== YYH (28) ====================
+
+    // 1. UA21BT/YYH-1-002 美しい魔闘家鈴木
+    S['UA21BT/YYH-1-002'] = {
+        onPlay(engine, cardEl, done) {
+            const cands = fieldTops(engine).filter(c => {
+                if (c === cardEl) return false;
+                const d = engine.getCardDef(c);
+                return d && d.type === 'CHARACTER' && !matchesName(d, '美しい魔闘家鈴木') && (d.requiredEnergy?.count || 0) <= 4;
+            });
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '美しい魔闘家鈴木：複製［登場時］', desc: '選最多 1 張 4 費以下其他角色，由本卡發動其［登場時］：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.triggerCardAbilities(sel[0], 'ON_PLAY', done);
+                }
+            });
+        }
+    };
+
+    // 2. UA21BT/YYH-1-011 左京
+    S['UA21BT/YYH-1-011'] = {
+        onPlay(engine, cardEl, done) {
+            offerChooseOneOrTwo(engine, cardEl, '左京［登場時］', [
+                {
+                    label: '① 本回合曾退場：手牌 2 費以下 AP1 紫角色レスト登場', color: '#4f9678',
+                    run: (next) => {
+                        if ((engine.retiredCharNamesThisTurn || []).length === 0) { showSysMsg('本回合尚未有我方角色退場'); next(); return; }
+                        const cands = handCards().filter(c => {
+                            const d = engine.getCardDef(c);
+                            return d && d.color === 'PURPLE' && d.type === 'CHARACTER' && (d.requiredEnergy?.count || 0) <= 2 && (d.apCost || 0) <= 1;
+                        });
+                        if (cands.length === 0) { next(); return; }
+                        engine.promptModal({
+                            title: '左京：登場 2 費以下 AP1 紫角色', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                            onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, () => next()); else next(); }
+                        });
+                    }
+                },
+                {
+                    label: '② 彈回 2 費以下角色 1 張，其他 1 張 BP+2000', color: '#e67e22',
+                    run: (next) => {
+                        const low = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER' && (engine.getCardDef(c)?.requiredEnergy?.count || 0) <= 2);
+                        if (low.length === 0) { next(); return; }
+                        engine.promptModal({
+                            title: '左京：彈回 2 費以下角色', desc: '選最多 1 張彈回手牌：', cards: low, selectCount: 1, upTo: true,
+                            onConfirm: (sel) => {
+                                if (sel.length === 0) { next(); return; }
+                                const bounced = sel[0];
+                                engine.bounceSlotTopCardToHand(bounced.parentElement);
+                                const others = fieldTops(engine).filter(c => c !== bounced && engine.getCardDef(c)?.type === 'CHARACTER');
+                                if (others.length === 0) { next(); return; }
+                                engine.promptModal({
+                                    title: '左京：BP+2000', desc: '選最多 1 張其他角色：', cards: others, selectCount: 1, upTo: true,
+                                    onConfirm: (bsel) => { if (bsel.length > 0) engine.addSlotBp(bsel[0].parentElement, 2000); next(); }
+                                });
+                            }
+                        });
+                    }
+                }
+            ], done);
+        }
+    };
+
+    // 3. UA21BT/YYH-1-014 陣
+    S['UA21BT/YYH-1-014'] = {
+        getContinuousBpBonus(engine) {
+            if (!engine.isMyTurn) return 0;
+            const oppFrontCount = engine.getSlotTopCards('#opp-front-line .slot').length;
+            return oppFrontCount < 4 ? 1000 : 0;
+        }
+    };
+
+    // 4. UA21BT/YYH-1-015 陣
+    S['UA21BT/YYH-1-015'] = {
+        getProtections() { return { targetTaxDiscard: 1 }; },
+        onPlay(engine, cardEl, done) {
+            pickOppFront(engine, cardEl, { title: '陣：對手前線移至能源L', desc: '選最多 1 張：', max: 1, min: 0 }, (sel) => {
+                if (sel.length > 0) engine.requestMoveOpponentFrontToEnergy(sel[0], {}, done);
+                else done();
+            });
+        }
+    };
+
+    // 5. UA21BT/YYH-1-022 戸愚呂（兄）
+    function grantToguroDiscount(engine) {
+        if (!engine.isMyTurn) return;
+        engine.pendingEnergyDiscounts.push({
+            amount: 2,
+            color: 'PURPLE',
+            desc: '〈戸愚呂（兄）〉：下次〈戸愚呂（弟）〉必要能源 -2',
+            matchFn: (d) => matchesName(d, '戸愚呂（弟）')
+        });
+    }
+    S['UA21BT/YYH-1-022'] = {
+        onBouncedToHand(engine) { grantToguroDiscount(engine); },
+        onRetire(engine, cardEl, done) {
+            grantToguroDiscount(engine);
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '戸愚呂（兄）［退場時］', desc: '可捨棄 1 張手牌將此卡加入手牌：', cards: h, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        engine.moveCardToZone(cardEl, document.getElementById('my-hand-area'));
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 6. UA21BT/YYH-1-027 武威
+    S['UA21BT/YYH-1-027'] = {
+        getProtections() { return { immuneOppRest: true, immuneOppMove: true, immuneBounce: true }; }
+    };
+
+    // 7. UA21BT/YYH-1-030 修羅旋風拳
+    S['UA21BT/YYH-1-030'] = {
+        onEventPlay(engine, cardEl, done) {
+            const afterMove = () => {
+                if (fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '陣'))) engine.drawCards(1);
+                done();
+            };
+            pickOppFront(engine, cardEl, { title: '修羅旋風拳', desc: '選對手前線 BP5000 以下最多 1 張移至能源L：', max: 1, min: 0, maxBp: 5000 }, (sel) => {
+                if (sel.length > 0) engine.requestMoveOpponentFrontToEnergy(sel[0], {}, afterMove);
+                else afterMove();
+            });
+        }
+    };
+
+    // 8. UA21BT/YYH-1-031 追跡爆弾
+    S['UA21BT/YYH-1-031'] = {
+        onEventPlay(engine, cardEl, done) {
+            engine.requestOpponentDiscard(1);
+            engine.promptModal({
+                title: '追跡爆弾：確認對手捨棄卡類型', desc: '若對手捨棄的是角色卡，請點擊抽 1 張：', cards: [cardEl],
+                customButtons: [
+                    { label: '對手捨棄角色卡（抽 1 張）', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                    { label: '非角色卡（不抽）', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 9. UA21BT/YYH-1-034 レインボーサイクロン
+    S['UA21BT/YYH-1-034'] = {
+        onEventPlay(engine, cardEl, done) {
+            const hasSuzuki = fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '美しい魔闘家鈴木'));
+            const dc = deckCards();
+            const n = Math.min(hasSuzuki ? 7 : 3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const picked = new Set();
+            const pickType = (type, label, next) => {
+                const cands = top.filter(c => !picked.has(c) && engine.getCardDef(c)?.type === type);
+                if (cands.length === 0) { next(); return; }
+                engine.promptModal({
+                    title: `レインボーサイクロン：選 ${label}`, desc: `選最多 1 張 ${label} 加入手牌：`,
+                    cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        if (sel.length > 0) {
+                            picked.add(sel[0]);
+                            engine.recordDeckReveal(sel[0]);
+                            engine.moveCardToZone(sel[0], document.getElementById('my-hand-area'));
+                        }
+                        next();
+                    }
+                });
+            };
+            pickType('CHARACTER', '角色卡', () => pickType('EVENT', '事件卡', () => pickType('FIELD', '場地卡', () => {
+                top.filter(c => !picked.has(c)).forEach(c => moveToDeckBottom(c));
+                done();
+            })));
+        }
+    };
+
+    // 10 & 25. UA21BT/YYH-1-036 & UAPR/YYH-1-036 浦飯 幽助
+    const yyh036 = {
+        onPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0 || deckCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '浦飯 幽助：牌組頂裡側置於角色下', desc: '選最多 1 張我方角色：', cards: cs, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        const top = deckCards().slice(-1)[0];
+                        if (top) placeFaceDownUnder(top, sel[0].parentElement);
+                    }
+                    done();
+                }
+            });
+        }
+    };
+    S['UA21BT/YYH-1-036'] = yyh036;
+    S['UAPR/YYH-1-036'] = yyh036;
+
+    // 11. UA21BT/YYH-1-037 浦飯 幽助
+    S['UA21BT/YYH-1-037'] = {
+        getContinuousEnergyBoost(engine, cardEl) {
+            return engine.getRuntime(cardEl).yyh037EnBoostUntilTurn && engine.turnNumber <= engine.getRuntime(cardEl).yyh037EnBoostUntilTurn ? 1 : 0;
+        },
+        canActivateMain(engine, cardEl) { return !engine.getRuntime(cardEl).usedOncePerTurn; },
+        onActivateMain(engine, cardEl, slot, done) {
+            const rt = engine.getRuntime(cardEl);
+            rt.usedOncePerTurn = true;
+            offerChooseOneOrTwo(engine, cardEl, '浦飯 幽助［起動メイン］', [
+                {
+                    label: '① 至下次我方回合開始：發生能源 +[緑]', color: '#4f9678',
+                    run: (next) => { rt.yyh037EnBoostUntilTurn = engine.turnNumber; engine.updateEnergyHUD(); next(); }
+                },
+                {
+                    label: '② 至下次我方回合開始：前線也能產生能源', color: '#e67e22',
+                    run: (next) => { rt.persistentKeywords.GENERATE_ENERGY_IN_FRONT = true; engine.updateEnergyHUD(); next(); }
+                }
+            ], done);
+        }
+    };
+
+    // 12 & 22. UA21BT/YYH-1-045 & UA21ST/YYH-1-045 幻海
+    const yyh045 = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            const hasStrongGenkai = fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '幻海') && engine.getEffectiveCardBp(c) >= 4000);
+            const maxE = hasStrongGenkai ? 4 : 3;
+            const cands = outsideCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'GREEN' && d.type === 'CHARACTER' && (d.requiredEnergy?.count || 0) <= maxE && (d.apCost || 0) <= 1;
+            });
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: `幻海：回收場外 ${maxE} 費以下 AP1 綠角色`, desc: '選最多 1 張加入手牌：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-hand-area')); done(); }
+            });
+        }
+    };
+    S['UA21BT/YYH-1-045'] = yyh045;
+    S['UA21ST/YYH-1-045'] = yyh045;
+
+    // 13. UA21BT/YYH-1-047 幻海
+    S['UA21BT/YYH-1-047'] = {
+        raidOnly: true,
+        onTurnStart(engine, cardEl, done) {
+            if (engine.getRuntime(cardEl)?.isRaided) {
+                engine.moveCardToZone(cardEl, document.getElementById('my-outside-area'));
+                engine.drawCards(1);
+            }
+            done();
+        },
+        onPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            const step2 = () => {
+                pickOppFront(engine, cardEl, { title: '幻海：レスト對手 BP3500 以下前線', desc: '選最多 1 張：', max: 1, min: 0, maxBp: 3500 }, (osel) => {
+                    if (osel.length > 0) engine.requestRestOpponentCard(osel[0]);
+                    done();
+                });
+            };
+            if (cs.length === 0) { step2(); return; }
+            engine.promptModal({
+                title: '幻海：移動 1 張我方角色至另一條線', desc: '選最多 1 張：', cards: cs, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) moveCardStackToOtherLine(sel[0], !!sel[0].parentElement?.closest('#my-energy-line'));
+                    step2();
+                }
+            });
+        }
+    };
+
+    // 14. UA21BT/YYH-1-050 コエンマ
+    S['UA21BT/YYH-1-050'] = {
+        onPlay(engine, cardEl, done) {
+            if (cardEl.parentElement?.closest('#my-energy-line')) {
+                cardEl.classList.remove('rest');
+                broadcastMyState();
+            }
+            done();
+        },
+        canActivateMain(engine, cardEl) {
+            return !cardEl.classList.contains('rest') && !engine.getRuntime(cardEl).usedOncePerTurn && deckCards().length > 0;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            const top = deckCards().slice(-1)[0];
+            if (top) placeFaceDownUnder(top, cardEl.parentElement);
+            done();
+        }
+    };
+
+    // 15. UA21BT/YYH-1-058 ぼたん
+    S['UA21BT/YYH-1-058'] = {
+        onPlay(engine, cardEl, done) {
+            offerChooseOneOrTwo(engine, cardEl, 'ぼたん［登場時］', [
+                {
+                    label: '① 查看牌組上方 2 張，任意放頂／放底', color: '#4f9678',
+                    run: (next) => {
+                        const dc = deckCards();
+                        const n = Math.min(2, dc.length);
+                        if (n === 0) { next(); return; }
+                        const top = dc.slice(dc.length - n).reverse();
+                        engine.promptModal({
+                            title: 'ぼたん：選擇要置於牌組下方的卡', desc: '勾選要置於牌組底的卡（未勾選留在牌組頂）：',
+                            cards: top, selectCount: n, upTo: true,
+                            onConfirm: (sel) => { sel.forEach(c => moveToDeckBottom(c)); next(); }
+                        });
+                    }
+                },
+                {
+                    label: '② 公開牌組頂 1 張入牌，非〈浦飯 幽助〉則棄 1', color: '#e67e22',
+                    run: (next) => {
+                        const top = deckCards().slice(-1)[0];
+                        if (!top) { next(); return; }
+                        engine.recordDeckReveal(top);
+                        const td = engine.getCardDef(top);
+                        engine.moveCardToZone(top, document.getElementById('my-hand-area'));
+                        if (!matchesName(td, '浦飯 幽助') && handCards().length > 0) {
+                            engine.promptModal({
+                                title: 'ぼたん：非〈浦飯 幽助〉須捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); next(); }
+                            });
+                        } else {
+                            next();
+                        }
+                    }
+                }
+            ], done);
+        }
+    };
+
+    // 16. UA21BT/YYH-1-067 霊光鏡反衝
+    S['UA21BT/YYH-1-067'] = {
+        onEventPlay(engine, cardEl, done) {
+            const finishAp = () => {
+                const myEn = engine.calculateMyEnergy().ALL || 0;
+                const oppEn = engine.getSlotTopCards('#opp-energy-line .slot').reduce((acc, c) => acc + (engine.getCardDef(c)?.generatedEnergy?.count ?? 1), 0);
+                if (myEn === oppEn) engine.activateMyApCards(1);
+                done();
+            };
+            const cands = outsideCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && matchesName(d, '幻海') && (d.apCost || 0) <= 1;
+            });
+            if (cands.length === 0) { finishAp(); return; }
+            engine.promptModal({
+                title: '霊光鏡反衝：選擇場外 AP1〈幻海〉', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { finishAp(); return; }
+                    const chosen = sel[0];
+                    const d = engine.getCardDef(chosen);
+                    const canRaid = fieldTops(engine).some(c => engine.canRaidOntoSlot(d, c.parentElement));
+                    if (canRaid) {
+                        engine.promptModal({
+                            title: '霊光鏡反衝：加入手牌或レイド', desc: '選擇處理方式：', cards: [chosen],
+                            customButtons: [
+                                { label: '加入手牌', color: '#4f9678', onClick: () => { engine.moveCardToZone(chosen, document.getElementById('my-hand-area')); finishAp(); } },
+                                { label: 'レイド至場上角色', color: '#e67e22', onClick: () => playOrRaidCard(engine, chosen, { allowRaid: true, raidOnly: true }, finishAp) }
+                            ]
+                        });
+                    } else {
+                        engine.moveCardToZone(chosen, document.getElementById('my-hand-area'));
+                        finishAp();
+                    }
+                }
+            });
+        }
+    };
+
+    // 17. UA21BT/YYH-1-070 浦飯 幽助
+    S['UA21BT/YYH-1-070'] = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(engine.usedEventCountThisTurn >= 2 ? 2 : 1);
+            done();
+        }
+    };
+
+    // 18. UA21BT/YYH-1-076 桑原 和真
+    S['UA21BT/YYH-1-076'] = {
+        onPlay(engine, cardEl, done) {
+            offerChooseOneOrTwo(engine, cardEl, '桑原 和真［登場時］', [
+                {
+                    label: '① 退場對手產生能源 1 以下場地 1 張', color: '#e67e22',
+                    run: (next) => {
+                        const oppFields = engine.getSlotTopCards('#opp-front-line .slot, #opp-energy-line .slot').filter(c => {
+                            const d = engine.getCardDef(c);
+                            return d && d.type === 'FIELD' && (d.generatedEnergy?.count ?? 1) <= 1;
+                        });
+                        if (oppFields.length === 0) { next(); return; }
+                        engine.promptModal({
+                            title: '桑原 和真：退場對手場地', desc: '選最多 1 張：', cards: oppFields, selectCount: 1, upTo: true,
+                            onConfirm: (sel) => { if (sel.length > 0) engine.requestRetireOpponentCard(sel[0]); next(); }
+                        });
+                    }
+                },
+                {
+                    label: '② 手牌 2 張以下時抽 1 張', color: '#4f9678',
+                    run: (next) => { if (handCards().length <= 2) engine.drawCards(1); next(); }
+                }
+            ], done);
+        }
+    };
+
+    // 19. UA21BT/YYH-1-078 剛鬼
+    S['UA21BT/YYH-1-078'] = {
+        onAttackPhaseEnd(engine, cardEl, done) {
+            if (cardEl.parentElement?.closest('#my-front-line') && !cardEl.classList.contains('rest')) {
+                engine.retireCardFromSlot(cardEl.parentElement, done);
+            } else {
+                done();
+            }
+        },
+        onAttackBattleLoss(engine, cardEl) {
+            if (cardEl.parentElement?.closest('#my-front-line, #my-energy-line')) {
+                engine.retireCardFromSlot(cardEl.parentElement);
+            }
+        }
+    };
+
+    // 20. UA21BT/YYH-1-082 飛影
+    S['UA21BT/YYH-1-082'] = {
+        onAttack(engine, cardEl, done) {
+            engine.drawCards(1);
+            if (engine.usedEventCountThisTurn >= 2 || handCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '飛影：捨棄 1 張手牌', desc: '請選擇 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+            });
+        }
+    };
+
+    // 21. UA21BT/YYH-1-093 風華円舞陣
+    S['UA21BT/YYH-1-093'] = {
+        canActivateMain(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            return !!rt.enteredThisTurn && !rt.usedOncePerTurn && frontTops(engine).some(c => matchesName(engine.getCardDef(c), '蔵馬'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            const kuramas = frontTops(engine).filter(c => matchesName(engine.getCardDef(c), '蔵馬'));
+            if (kuramas.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '風華円舞陣：保護〈蔵馬〉', desc: '選 1 張前線〈蔵馬〉不受角色／觸發效果選取至下次我方回合開始：',
+                cards: kuramas, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.getRuntime(sel[0]).persistentKeywords.UNTARGETABLE_BY = ['CHARACTER', 'TRIGGER'];
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 23. UA21ST/YYH-1-103 浦飯 幽助
+    S['UA21ST/YYH-1-103'] = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(2);
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '浦飯 幽助：捨棄 1 張手牌', desc: '請選擇 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+            });
+        },
+        onAttack(engine, cardEl, done) {
+            offerChooseOneOrTwo(engine, cardEl, '浦飯 幽助［アタック時］', [
+                {
+                    label: '① 牌組頂 1 張裡側置於我方 1 角色下', color: '#4f9678',
+                    run: (next) => {
+                        const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+                        if (cs.length === 0 || deckCards().length === 0) { next(); return; }
+                        engine.promptModal({
+                            title: '選擇放置裡側卡的角色', desc: '選最多 1 張：', cards: cs, selectCount: 1, upTo: true,
+                            onConfirm: (sel) => {
+                                if (sel.length > 0) { const top = deckCards().slice(-1)[0]; if (top) placeFaceDownUnder(top, sel[0].parentElement); }
+                                next();
+                            }
+                        });
+                    }
+                },
+                {
+                    label: '② 棄此卡下 1 張裡側卡：獲得 [インパクト(1)]', color: '#e67e22',
+                    run: (next) => {
+                        const under = getFaceDownUnderOfSlot(cardEl.parentElement);
+                        if (under.length === 0) { next(); return; }
+                        engine.moveCardToZone(under[0], document.getElementById('my-outside-area'));
+                        engine.getRuntime(cardEl).tempKeywords.IMPACT = Math.max(engine.getRuntime(cardEl).tempKeywords.IMPACT || 0, 1);
+                        engine.updateEnergyHUD();
+                        next();
+                    }
+                }
+            ], done);
+        }
+    };
+
+    // 24. UA21ST/YYH-1-109 霊界探偵
+    S['UA21ST/YYH-1-109'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(5, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const chars = top.filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (chars.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: '霊界探偵：檢索角色', desc: '選最多 1 張角色加入手牌（〈浦飯 幽助〉則額外抽 1）：',
+                cards: chars, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    let drawBonus = false;
+                    sel.forEach(c => {
+                        engine.recordDeckReveal(c);
+                        if (matchesName(engine.getCardDef(c), '浦飯 幽助')) drawBonus = true;
+                        engine.moveCardToZone(c, document.getElementById('my-hand-area'));
+                    });
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (drawBonus) engine.drawCards(1);
+                    done();
+                }
+            });
+        }
+    };
+
+    // 26. UAPR/YYH-P-001 戸愚呂（弟）
+    S['UAPR/YYH-P-001'] = {
+        canAttack(engine) { return !!engine.retiredByEffectOrZeroBpThisTurn; },
+        canBlockAttacker(engine, blockerEl, data) { return (data?.attackerBp || 0) > 3500; },
+        canActivateMain(engine, cardEl) {
+            return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn && fieldTops(engine).some(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            if (others.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '戸愚呂（弟）：退場其他角色 1 張', desc: '選擇 1 張其他角色退場以抽 1 並獲前線產能：',
+                cards: others, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.getRuntime(cardEl).usedOncePerTurn = true;
+                    engine.retireCardFromSlot(sel[0].parentElement, () => {
+                        engine.drawCards(1);
+                        engine.getRuntime(cardEl).tempKeywords.GENERATE_ENERGY_IN_FRONT = true;
+                        engine.updateEnergyHUD();
+                        done();
+                    });
+                }
+            });
+        }
+    };
+
+    // 27. UAPR/YYH-P-002 浦飯 幽助
+    S['UAPR/YYH-P-002'] = {
+        onPlay(engine, cardEl, done) {
+            if (deckCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '浦飯 幽助：牌組頂裡側置於此卡下', desc: '是否將牌組頂 1 張裡側置於此卡下？', cards: [cardEl],
+                customButtons: [
+                    { label: '放置', color: '#4f9678', onClick: () => { const top = deckCards().slice(-1)[0]; if (top) placeFaceDownUnder(top, cardEl.parentElement); done(); } },
+                    { label: '不放置', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        canActivateMain(engine, cardEl) {
+            return !cardEl.classList.contains('rest') && !engine.getRuntime(cardEl).usedOncePerTurn && getFaceDownUnderOfSlot(cardEl.parentElement).length > 0;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const under = getFaceDownUnderOfSlot(cardEl.parentElement);
+            if (under.length === 0) { done(); return; }
+            cardEl.classList.add('rest');
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            engine.moveCardToZone(under[0], document.getElementById('my-outside-area'));
+            offerChooseOneOrTwo(engine, cardEl, '浦飯 幽助［起動メイン］', [
+                {
+                    label: '① 下次手牌レイド〈浦飯 幽助〉必要能源 -[緑×1]', color: '#4f9678',
+                    run: (next) => {
+                        engine.pendingEnergyDiscounts.push({ amount: 1, color: 'GREEN', desc: '下次手牌レイド〈浦飯 幽助〉減 1 綠能', matchFn: (d, o) => matchesName(d, '浦飯 幽助') && !!o?.isRaid });
+                        next();
+                    }
+                },
+                {
+                    label: '② 其他 1 張角色 BP+1000', color: '#e67e22',
+                    run: (next) => {
+                        const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+                        if (others.length === 0) { next(); return; }
+                        engine.promptModal({
+                            title: '選擇其他角色 BP+1000', desc: '選最多 1 張：', cards: others, selectCount: 1, upTo: true,
+                            onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); next(); }
+                        });
+                    }
+                }
+            ], done);
+        }
+    };
+
+    // 28. UAPR/YYH-P-003 蔵馬
+    S['UAPR/YYH-P-003'] = {
+        onRaided(engine) {
+            if (handCards().length <= 3) engine.drawCards(1);
+        },
+        onPlay(engine, cardEl, done) {
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '蔵馬：棄 1 手牌使其他角色 BP+2000', desc: '選最多 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                    const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+                    if (others.length === 0) { done(); return; }
+                    engine.promptModal({
+                        title: '蔵馬：BP+2000', desc: '選最多 1 張其他角色：', cards: others, selectCount: 1, upTo: true,
+                        onConfirm: (bsel) => { if (bsel.length > 0) engine.addSlotBp(bsel[0].parentElement, 2000); done(); }
+                    });
+                }
+            });
+        }
+    };
+
+    // ==================== GNT (28) ====================
+
+    // 29. UA11BT/GNT-1-002 今井 信女
+    S['UA11BT/GNT-1-002'] = {
+        onAttack(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            const others = frontTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            if (rt.usedOncePerTurn || others.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '今井 信女：彈回前線其他角色以活動自身', desc: '選最多 1 張前線其他角色退回手牌（每回合 1 次）：',
+                cards: others, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        rt.usedOncePerTurn = true;
+                        engine.bounceSlotTopCardToHand(sel[0].parentElement);
+                        cardEl.classList.remove('rest');
+                        broadcastMyState();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 30. UA11BT/GNT-1-003 佐々木 異三郎
+    S['UA11BT/GNT-1-003'] = {
+        onAllyBouncedToHand(engine, cardEl, done) {
+            if (!cardEl.parentElement?.closest('#my-energy-line') || emptySlots('#my-front-line .slot').length === 0) { done(); return; }
+            engine.promptModal({
+                title: '佐々木 異三郎：角色回手時前進至前線', desc: '是否將此角色移動至フロントL？', cards: [cardEl],
+                customButtons: [
+                    { label: '移至フロントL', color: '#4f9678', onClick: () => { moveCardStackToOtherLine(cardEl, true); done(); } },
+                    { label: '不移動', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 31. UA11BT/GNT-1-027 坂田 銀時
+    function gnt027Leave(engine, cardEl, done) {
+        if (engine.usedNamedAbilityThisTurn.has('坂田銀時_gnt027')) { if (done) done(); return; }
+        const cands = handCards().filter(c => {
+            const d = engine.getCardDef(c);
+            return d && d.color === 'YELLOW' && d.type === 'CHARACTER' && !matchesName(d, '坂田 銀時') && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+        });
+        if (cands.length === 0) { if (done) done(); return; }
+        engine.promptModal({
+            title: '坂田 銀時：退場／回手時登場黃角色', desc: '選最多 1 張〈坂田 銀時〉以外 3 費以下 AP1 黃角色（每回合 1 次）：',
+            cards: cands, selectCount: 1, upTo: true,
+            onConfirm: (sel) => {
+                if (sel.length > 0) {
+                    engine.usedNamedAbilityThisTurn.add('坂田銀時_gnt027');
+                    playOrRaidCard(engine, sel[0], { allowRaid: true, active: false }, () => { if (done) done(); });
+                } else if (done) done();
+            }
+        });
+    }
+    S['UA11BT/GNT-1-027'] = {
+        onRetire: gnt027Leave,
+        onBouncedToHand(engine, cardEl) { gnt027Leave(engine, cardEl, null); }
+    };
+
+    // 32. UA11BT/GNT-1-028 忍の里
+    S['UA11BT/GNT-1-028'] = {
+        onPlay(engine, cardEl, done) {
+            cardEl.classList.remove('rest');
+            broadcastMyState();
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.type === 'CHARACTER' && (d.requiredEnergy?.count || 0) <= 2 && (matchesName(d, '徳川 茂茂') || matchesName(d, '猿飛 あやめ') || matchesName(d, '服部 全蔵'));
+            });
+            if (cands.length === 0 || emptySlots('#my-front-line .slot, #my-energy-line .slot').length === 0) { done(); return; }
+            engine.promptModal({
+                title: '忍の里：登場 2 費以下指定角色', desc: '選最多 1 張以レスト登場：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, () => done()); else done(); }
+            });
+        },
+        onAttackPhaseEnd(engine, cardEl, done) {
+            const enChars = energyTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cardEl.classList.contains('rest') || enChars.length === 0 || emptySlots('#my-front-line .slot').length === 0) { done(); return; }
+            engine.promptModal({
+                title: '忍の里：橫置此場地移動能源L角色至前線', desc: '選最多 1 張能源L角色移至フロントL：', cards: enChars, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        cardEl.classList.add('rest');
+                        moveCardStackToOtherLine(sel[0], true);
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 33. UA11BT/GNT-1-029 局中法度
+    S['UA11BT/GNT-1-029'] = {
+        onEventPlay(engine, cardEl, done) {
+            fieldTops(engine).forEach(c => {
+                if (hasTrait(engine.getCardDef(c), '真選組')) engine.addSlotBp(c.parentElement, 1000);
+            });
+            engine.drawCards(1);
+            done();
+        }
+    };
+
+    // 34. UA11BT/GNT-1-030 将軍の名の下に命令をくだす
+    S['UA11BT/GNT-1-030'] = {
+        onEventPlay(engine, cardEl, done) {
+            const allies = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            const doRetire = (maxBp) => {
+                pickOppFront(engine, cardEl, { title: `将軍の名の下に命令をくだす (BP${maxBp}↓)`, desc: `選對手前線 BP${maxBp} 以下 1 張退場：`, max: 1, min: 1, maxBp }, (sel) => {
+                    if (sel.length > 0) engine.requestRetireOpponentCard(sel[0]);
+                    done();
+                });
+            };
+            if (allies.length === 0) { doRetire(3000); return; }
+            engine.promptModal({
+                title: '将軍の名の下に命令をくだす：可彈回 1 角色升至 BP5000 以下', desc: '選最多 1 張我方角色退回手牌：',
+                cards: allies, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) { engine.bounceSlotTopCardToHand(sel[0].parentElement); doRetire(5000); }
+                    else doRetire(3000);
+                }
+            });
+        }
+    };
+
+    // 35. UA11BT/GNT-1-032 忍者免許
+    S['UA11BT/GNT-1-032'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(5, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const picked = new Set();
+            let remainBp = 5000;
+            const pickStep = () => {
+                const cands = top.filter(c => {
+                    if (picked.has(c)) return false;
+                    const d = engine.getCardDef(c);
+                    return d && d.color === 'YELLOW' && d.type === 'CHARACTER' && (d.bp || 0) <= remainBp;
+                });
+                if (cands.length === 0) {
+                    top.filter(c => !picked.has(c)).forEach(c => moveToDeckBottom(c));
+                    done();
+                    return;
+                }
+                engine.promptModal({
+                    title: `忍者免許（剩餘 BP 額度：${remainBp}）`, desc: '選最多 1 張黃角色加入手牌（可持續選至超過 5000 或直接確認結束）：',
+                    cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        if (sel.length === 0) {
+                            top.filter(c => !picked.has(c)).forEach(c => moveToDeckBottom(c));
+                            done();
+                            return;
+                        }
+                        const c = sel[0];
+                        picked.add(c);
+                        remainBp -= (engine.getCardDef(c)?.bp || 0);
+                        engine.recordDeckReveal(c);
+                        engine.moveCardToZone(c, document.getElementById('my-hand-area'));
+                        pickStep();
+                    }
+                });
+            };
+            pickStep();
+        }
+    };
+
+    // 36. UA11BT/GNT-1-034 朧
+    S['UA11BT/GNT-1-034'] = {
+        canActivateMain(engine, cardEl) { return !!engine.discardedHandThisTurn && !engine.getRuntime(cardEl).usedOncePerTurn; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            engine.addSlotBp(cardEl.parentElement, 1000);
+            done();
+        }
+    };
+
+    // 37. UA11BT/GNT-1-036 坂本 辰馬
+    S['UA11BT/GNT-1-036'] = {
+        onBeforeOwnRetireTrigger(engine, selfEl, retiredEl, skipCb, runCb) {
+            if (!selfEl.parentElement?.closest('#my-front-line') || handCards().length === 0) { runCb(); return; }
+            engine.promptModal({
+                title: '坂本 辰馬：棄 1 手牌取消［退場時］', desc: `【${engine.getCardDef(retiredEl)?.name}】即將發動［退場時］，是否棄 1 手牌使其不發動？`,
+                cards: handCards(), selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        skipCb();
+                    } else {
+                        runCb();
+                    }
+                }
+            });
+        }
+    };
+
+    // 38. UA11BT/GNT-1-043 岡田 似蔵
+    const countKiheiHarusameOutside = (engine) => outsideCards().filter(c => {
+        const d = engine.getCardDef(c);
+        return hasTrait(d, '鬼兵隊') || hasTrait(d, '宇宙海賊春雨') || hasTrait(d, '春雨');
+    }).length;
+    S['UA11BT/GNT-1-043'] = {
+        onAttackPhaseEnd(engine, cardEl, done) {
+            if (!cardEl.parentElement?.closest('#my-front-line') || countKiheiHarusameOutside(engine) > 6) { done(); return; }
+            const discCands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return hasTrait(d, '鬼兵隊') || hasTrait(d, '宇宙海賊春雨') || hasTrait(d, '春雨');
+            });
+            if (discCands.length === 0) { engine.retireCardFromSlot(cardEl.parentElement, done); return; }
+            engine.promptModal({
+                title: '岡田 似蔵：維持條件', desc: '場外鬼兵隊／春雨 6 張以下：選 1 張手牌鬼兵隊／春雨置入場外，或將此角色退場：',
+                cards: discCands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) { engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+                    else engine.retireCardFromSlot(cardEl.parentElement, done);
+                }
+            });
+        }
+    };
+
+    // 39. UA11BT/GNT-1-045 河上 万斉
+    S['UA11BT/GNT-1-045'] = {
+        onBattleWin(engine, cardEl, done) {
+            engine.promptModal({
+                title: '河上 万斉：戰鬥勝利抽 1 棄 1', desc: '是否抽 1 張並捨棄 1 張手牌？', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '抽 1 棄 1', color: '#4f9678',
+                        onClick: () => {
+                            engine.drawCards(1);
+                            const h = handCards();
+                            if (h.length === 0) { done(); return; }
+                            engine.promptModal({
+                                title: '河上 万斉：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: false,
+                                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+                            });
+                        }
+                    },
+                    { label: '不抽', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        canActivateMain(engine, cardEl) {
+            return !engine.getRuntime(cardEl).usedOncePerTurn && handCards().some(c => hasTrait(engine.getCardDef(c), '鬼兵隊') || hasTrait(engine.getCardDef(c), '宇宙海賊春雨'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const cands = handCards().filter(c => hasTrait(engine.getCardDef(c), '鬼兵隊') || hasTrait(engine.getCardDef(c), '宇宙海賊春雨'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '河上 万斉：棄鬼兵隊／春雨 BP+500 至下次我方回合開始', desc: '選 1 張手牌置入場外：', cards: cands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.getRuntime(cardEl).usedOncePerTurn = true;
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        engine.addSlotBp(cardEl.parentElement, 500);
+                        const rt = engine.getRuntime(cardEl);
+                        rt.persistentBp = (rt.persistentBp || 0) + 500;
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 40. UA11BT/GNT-1-047 来島 また子
+    S['UA11BT/GNT-1-047'] = {
+        onPlay(engine, cardEl, done) {
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '来島 また子：棄 1 手牌迫使對手棄 1 手牌', desc: '選最多 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        engine.requestOpponentDiscard(1);
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 41. UA11BT/GNT-1-050 高杉 晋助
+    S['UA11BT/GNT-1-050'] = {
+        getContinuousDamage(engine) { return countKiheiHarusameOutside(engine) >= 5 ? 2 : 0; },
+        getContinuousImpact(engine) { return countKiheiHarusameOutside(engine) >= 15 ? 1 : 0; },
+        onBattleWin(engine, cardEl, done) {
+            engine.promptModal({
+                title: '高杉 晋助：戰鬥勝利可抽 1 張', desc: '是否抽 1 張？', cards: [cardEl],
+                customButtons: [
+                    { label: '抽 1 張', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                    { label: '不抽', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        onRetire(engine, cardEl, done) {
+            if (countKiheiHarusameOutside(engine) < 10 || handCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '高杉 晋助［退場時］（鬼兵隊／春雨 10+）', desc: '可捨棄 1 張手牌將此卡加入手牌：',
+                cards: handCards(), selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        engine.moveCardToZone(cardEl, document.getElementById('my-hand-area'));
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 42. UA11BT/GNT-1-054 桂 小太郎
+    S['UA11BT/GNT-1-054'] = {
+        onPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '桂 小太郎：BP+2000（2 費以下再活動）', desc: '選擇 1 張我方角色：', cards: cs, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.addSlotBp(sel[0].parentElement, 2000);
+                        if ((engine.getCardDef(sel[0])?.requiredEnergy?.count || 0) <= 2) {
+                            sel[0].classList.remove('rest');
+                            broadcastMyState();
+                        }
+                    }
+                    done();
+                }
+            });
+        },
+        onRetire(engine, cardEl, done) {
+            const lifeCards = Array.from(document.querySelectorAll('#my-life-area .card'));
+            if (lifeCards.length > 0) {
+                engine.moveCardToZone(lifeCards[lifeCards.length - 1], document.getElementById('my-outside-area'));
+            }
+            done();
+        }
+    };
+
+    // 43. UA11BT/GNT-1-057 白夜叉
+    S['UA11BT/GNT-1-057'] = {
+        onBeforeOwnRetireTrigger(engine, selfEl, retiredEl, skipCb, runCb) {
+            if (!selfEl.parentElement?.closest('#my-front-line')) { runCb(); return; }
+            engine.promptModal({
+                title: '白夜叉：可選擇不發動［退場時］', desc: `是否略過【${engine.getCardDef(retiredEl)?.name}】的［退場時］效果？`,
+                cards: [selfEl, retiredEl],
+                customButtons: [
+                    { label: '不發動［退場時］', color: '#e67e22', onClick: skipCb },
+                    { label: '照常發動', color: '#4f9678', onClick: runCb }
+                ]
+            });
+        },
+        onPlay(engine, cardEl, done) {
+            engine.promptModal({
+                title: '白夜叉［登場時］', desc: '請選擇 1 項效果：', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '① 場外 2 費以下 AP1 紫角色レスト登場', color: '#4f9678',
+                        onClick: () => {
+                            const cands = outsideCards().filter(c => {
+                                const d = engine.getCardDef(c);
+                                return d && d.color === 'PURPLE' && d.type === 'CHARACTER' && (d.requiredEnergy?.count || 0) <= 2 && (d.apCost || 0) <= 1;
+                            });
+                            if (cands.length === 0) { done(); return; }
+                            engine.promptModal({
+                                title: '白夜叉：選擇場外 2 費以下紫角色', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                                onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, () => done()); else done(); }
+                            });
+                        }
+                    },
+                    {
+                        label: '② 本回合 BP+1000 與 [インパクト(1)]', color: '#e67e22',
+                        onClick: () => {
+                            engine.addSlotBp(cardEl.parentElement, 1000);
+                            engine.getRuntime(cardEl).tempKeywords.IMPACT = Math.max(engine.getRuntime(cardEl).tempKeywords.IMPACT || 0, 1);
+                            engine.updateEnergyHUD();
+                            done();
+                        }
+                    }
+                ]
+            });
+        }
+    };
+
+    // 44. UA11BT/GNT-1-058 吉田 松陽
+    S['UA11BT/GNT-1-058'] = {
+        onDiscardedFromHand(engine) {
+            if (fieldTops(engine).some(c => engine.getCardDef(c)?.color === 'PURPLE')) engine.drawCards(1);
+        }
+    };
+
+    // 45. UA11BT/GNT-1-061 高杉 晋助
+    S['UA11BT/GNT-1-061'] = {
+        onPlay(engine, cardEl, done) {
+            if (!cardEl.parentElement?.closest('#my-front-line')) { done(); return; }
+            pickOppFront(engine, cardEl, { title: '高杉 晋助：退場 BP4000 以下', desc: '選最多 1 張：', max: 1, min: 0, maxBp: 4000 }, (sel) => {
+                if (sel.length > 0) engine.requestRetireOpponentCard(sel[0]);
+                done();
+            });
+        },
+        onRetire(engine, cardEl, done) {
+            const myFront = frontTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (myFront.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '高杉 晋助［退場時］：退場我方前線 1 張', desc: '請選擇 1 張我方前線角色退場：', cards: myFront, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.retireCardFromSlot(sel[0].parentElement, done); else done(); }
+            });
+        }
+    };
+
+    // 46. UA11BT/GNT-1-063 地獄で眠りなァ
+    S['UA11BT/GNT-1-063'] = {
+        onEventPlay(engine, cardEl, done) {
+            pickOppFront(engine, cardEl, { title: '地獄で眠りなァ', desc: '選對手前線 1 張賦予強制防禦：', max: 1, min: 1 }, (sel) => {
+                if (sel.length > 0) {
+                    engine.requestApplyOpponentModifier(sel[0], 'MUST_BLOCK', 1, 'END_OF_TURN');
+                    if (countKiheiHarusameOutside(engine) >= 3) {
+                        engine.drawCards(1);
+                        engine.addSlotBp(sel[0].parentElement, -2000);
+                    }
+                }
+                done();
+            });
+        }
+    };
+
+    // 47. UA11BT/GNT-1-069 エリザベス
+    S['UA11BT/GNT-1-069'] = {
+        getContinuousBpBonus(engine) { return engine.countEventsInMyOutside() >= 3 ? 1000 : 0; },
+        getContinuousImpact(engine) { return engine.countEventsInMyOutside() >= 5 ? 1 : 0; }
+    };
+
+    // 48. UA11BT/GNT-1-073 桂 小太郎
+    S['UA11BT/GNT-1-073'] = {
+        getApDiscount(engine) { return engine.countEventsInMyOutside() >= 3 ? 1 : 0; },
+        canActivateMain(engine, cardEl) { return engine.usedEventCountThisTurn > 0 && !engine.getRuntime(cardEl).usedOncePerTurn; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            fieldTops(engine).forEach(c => { if (engine.getCardDef(c)?.type === 'CHARACTER') engine.addSlotBp(c.parentElement, 1000); });
+            done();
+        }
+    };
+
+    // 49. UA11BT/GNT-1-083 柳生 九兵衛
+    S['UA11BT/GNT-1-083'] = {
+        onAttack(engine, cardEl, done) {
+            engine.addSlotBp(cardEl.parentElement, 1000);
+            done();
+        }
+    };
+
+    // 50. UA11BT/GNT-1-086 神楽
+    const hasSadaharuUnder = (engine, cardEl) => {
+        const slot = cardEl?.parentElement;
+        if (!slot) return false;
+        return Array.from(slot.querySelectorAll('.card')).some(c => c !== cardEl && matchesName(engine.getCardDef(c), '定春'));
+    };
+    S['UA11BT/GNT-1-086'] = {
+        getContinuousBpBonus(engine, cardEl) { return hasSadaharuUnder(engine, cardEl) ? 500 : 0; },
+        onPlay(engine, cardEl, done) {
+            const types = new Set();
+            fieldTops(engine).forEach(c => {
+                const d = engine.getCardDef(c);
+                if (matchesName(d, '坂田 銀時')) types.add('坂田 銀時');
+                if (matchesName(d, '志村 新八')) types.add('志村 新八');
+                if (matchesName(d, '定春') || (c === cardEl && hasSadaharuUnder(engine, c))) types.add('定春');
+            });
+            const maxBp = types.size * 1000;
+            if (maxBp <= 0) { done(); return; }
+            pickOppFront(engine, cardEl, { title: `神楽 (BP${maxBp}↓ 退場)`, desc: `選對手前線 BP${maxBp} 以下最多 1 張退場：`, max: 1, min: 0, maxBp }, (sel) => {
+                if (sel.length > 0) engine.requestRetireOpponentCard(sel[0]);
+                done();
+            });
+        }
+    };
+
+    // 51. UA11BT/GNT-1-091 定春
+    S['UA11BT/GNT-1-091'] = {
+        canBeRaidedBy: [{ traitIncludes: '万事屋' }]
+    };
+
+    // 52. UA11BT/GNT-1-093 志村 新八
+    S['UA11BT/GNT-1-093'] = {
+        getContinuousBpBonus(engine) {
+            const types = new Set();
+            fieldTops(engine).forEach(c => {
+                const d = engine.getCardDef(c);
+                if (matchesName(d, '坂田 銀時')) types.add('坂田 銀時');
+                if (matchesName(d, '神楽')) types.add('神楽');
+                if (matchesName(d, '定春') || (d?.id === 'UA11BT/GNT-1-086' && hasSadaharuUnder(engine, c))) types.add('定春');
+            });
+            return types.size * 500;
+        }
+    };
+
+    // 53. UA11BT/GNT-1-094 志村 新八
+    S['UA11BT/GNT-1-094'] = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(5, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.type === 'CHARACTER' && hasTrait(d, '万事屋') && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+            });
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: '志村 新八：牌組頂 5 張登場［万事屋］', desc: '選最多 1 張 3 費以下 AP1［万事屋］登場或レイド：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (sel.length > 0) playOrRaidCard(engine, sel[0], { allowRaid: true, active: false }, () => done());
+                    else done();
+                }
+            });
+        }
+    };
+
+    // 54. UA11BT/GNT-1-097 ずっとスタンバってました
+    S['UA11BT/GNT-1-097'] = {
+        onEventPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0) { engine.drawCards(1); done(); return; }
+            engine.promptModal({
+                title: 'ずっとスタンバってました', desc: '選最多 1 張角色活動並抽 1（場外事件 5+ 再賦予 [インパクト(+1)]）：',
+                cards: cs, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        sel[0].classList.remove('rest');
+                        if (engine.countEventsInMyOutside() >= 5) {
+                            const trt = engine.getRuntime(sel[0]);
+                            trt.tempKeywords.IMPACT_PLUS = (trt.tempKeywords.IMPACT_PLUS || 0) + 1;
+                        }
+                        broadcastMyState();
+                    }
+                    engine.drawCards(1);
+                    engine.updateEnergyHUD();
+                    done();
+                }
+            });
+        }
+    };
+
+    // 55. UAPR/GNT-P-002 高杉 晋助
+    S['UAPR/GNT-P-002'] = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            if (countKiheiHarusameOutside(engine) >= 5) engine.activateMyApCards(1);
+            done();
+        }
+    };
+
+    // 56. UAPR/GNT-P-003 坂田 銀時
+    S['UAPR/GNT-P-003'] = {
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest'); },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            engine.retireCardFromSlot(cardEl.parentElement, () => {
+                const dc = deckCards();
+                const n = Math.min(5, dc.length);
+                if (n === 0) { engine.moveCardToZone(cardEl, document.getElementById('my-hand-area')); done(); return; }
+                const top = dc.slice(dc.length - n).reverse();
+                const cands = top.filter(c => {
+                    const d = engine.getCardDef(c);
+                    const isChar = d && d.type === 'CHARACTER' && hasTrait(d, '万事屋') && (d.requiredEnergy?.count || 0) <= 2 && (d.apCost || 0) <= 1;
+                    const isFld = d && matchesName(d, '万事屋銀ちゃん');
+                    return isChar || isFld;
+                });
+                if (cands.length === 0) {
+                    top.forEach(c => moveToDeckBottom(c));
+                    engine.moveCardToZone(cardEl, document.getElementById('my-hand-area'));
+                    done();
+                    return;
+                }
+                engine.promptModal({
+                    title: '坂田 銀時：牌組頂 5 張登場［万事屋］或〈万事屋銀ちゃん〉', desc: '選最多 1 張（若不登場則此卡回手）：',
+                    cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        const pSet = new Set(sel);
+                        top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                        if (sel.length === 0) {
+                            engine.moveCardToZone(cardEl, document.getElementById('my-hand-area'));
+                            done();
+                            return;
+                        }
+                        const chosen = sel[0];
+                        const isFld = matchesName(engine.getCardDef(chosen), '万事屋銀ちゃん');
+                        playOrRaidCard(engine, chosen, { energyOnly: isFld, active: false }, (ok) => {
+                            if (!ok) engine.moveCardToZone(cardEl, document.getElementById('my-hand-area'));
+                            done();
+                        });
+                    }
+                });
+            });
+        }
+    };
+
+    if (typeof window.registerCardScripts === 'function') window.registerCardScripts(S);
+    else window.UACardScripts = Object.assign(window.UACardScripts || {}, S);
+})();
+
+
+// ===== Phase 3B Batch 2: IMC (30) + CGH (38) =====
+(function () {
+    const S = {};
+    const fieldTops = (e) => e.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot');
+    const frontTops = (e) => e.getSlotTopCards('#my-front-line .slot');
+    const energyTops = (e) => e.getSlotTopCards('#my-energy-line .slot');
+    const handCards = () => Array.from(document.querySelectorAll('#my-hand-area .card'));
+    const outsideCards = () => Array.from(document.querySelectorAll('#my-outside-area .card'));
+    const deckCards = () => Array.from(document.querySelectorAll('#my-deck-area .card'));
+    const emptySlots = (sel) => Array.from(document.querySelectorAll(sel)).filter(s => s.querySelectorAll('.card').length === 0);
+    const hasTrait = (d, t) => Array.isArray(d?.traits) && d.traits.some(x => String(x).includes(t));
+    const matchesName = (d, target) => {
+        if (!d || !target) return false;
+        if ((d.name || '').includes(target)) return true;
+        const sc = window.UACardScripts?.[d.id];
+        if (Array.isArray(sc?.aliasNames) && sc.aliasNames.some(a => a.includes(target))) return true;
+        return !!(d.effectText && d.effectText.includes(`〈${target}〉としても扱う`));
+    };
+    const isRaidCard = (d) => !!(d?.compiledRules?.raidCondition || (d?.effectText && d.effectText.includes('[レイド]')));
+
+    function moveToDeckBottom(cardEl) {
+        const deck = document.getElementById('my-deck-area');
+        if (!deck || !cardEl) return;
+        const prev = cardEl.parentElement;
+        cardEl.classList.remove('rest');
+        cardEl.classList.add('is-flipped');
+        cardEl.style.position = 'absolute';
+        deck.insertBefore(cardEl, deck.firstChild);
+        if (prev) recalcStacking(prev);
+        recalcStacking(deck);
+        updateSlotCounts();
+        broadcastMyState();
+    }
+
+    function moveCardStackToOtherLine(cardEl, toFront) {
+        const src = cardEl?.parentElement;
+        if (!src) return false;
+        const dst = emptySlots(toFront ? '#my-front-line .slot' : '#my-energy-line .slot')[0];
+        if (!dst) return false;
+        Array.from(src.querySelectorAll('.card')).forEach(x => dst.appendChild(x));
+        recalcStacking(src);
+        recalcStacking(dst);
+        broadcastMyState();
+        return true;
+    }
+
+    function pickOppFront(engine, srcEl, opts, cb) {
+        const list = engine.getSlotTopCards('#opp-front-line .slot').filter(c => {
+            if (engine.isOppCardUntargetable(c, srcEl)) return false;
+            const d = engine.getCardDef(c);
+            if (d?.type !== 'CHARACTER') return false;
+            if (opts.maxBp != null && engine.getEffectiveCardBp(c) > opts.maxBp) return false;
+            if (opts.onlyRest && !c.classList.contains('rest')) return false;
+            if (opts.onlyActive && c.classList.contains('rest')) return false;
+            if (opts.filter && !opts.filter(c, d)) return false;
+            return true;
+        });
+        if (list.length === 0) { cb([]); return; }
+        engine.promptModal({
+            title: opts.title, desc: opts.desc, cards: list,
+            selectCount: opts.max || 1, upTo: (opts.min || 0) === 0,
+            onConfirm: (sel) => cb(sel)
+        });
+    }
+
+    function playOrRaidCard(engine, chosen, opts, done) {
+        const d = engine.getCardDef(chosen);
+        const raidBases = opts.allowRaid ? fieldTops(engine).filter(c => engine.canRaidOntoSlot(d, c.parentElement)) : [];
+        const freeSlots = emptySlots(opts.energyOnly ? '#my-energy-line .slot' : '#my-front-line .slot, #my-energy-line .slot');
+        const doNormal = () => {
+            if (freeSlots.length === 0) { done(false, chosen); return; }
+            const slot = freeSlots[0];
+            const prev = chosen.parentElement;
+            chosen.classList.remove('is-flipped');
+            if (opts.active) chosen.classList.remove('rest');
+            else chosen.classList.add('rest');
+            chosen.style.position = 'absolute';
+            slot.appendChild(chosen);
+            if (prev) recalcStacking(prev);
+            recalcStacking(slot);
+            const rt = engine.getRuntime(chosen);
+            rt.enteredThisTurn = true;
+            rt.enteredByEffect = true;
+            engine.recordCardEntered(chosen, d, prev?.id || '');
+            updateSlotCounts();
+            broadcastMyState();
+            engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true, chosen));
+        };
+        const doRaid = () => {
+            engine.promptModal({
+                title: `選擇【${d?.name}】的レイド元`, desc: '請選擇 1 張レイド元角色：',
+                cards: raidBases, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(false, chosen); return; }
+                    const baseCard = sel[0];
+                    const baseSlot = baseCard.parentElement;
+                    const prev = chosen.parentElement;
+                    chosen.classList.remove('is-flipped', 'rest');
+                    chosen.style.position = 'absolute';
+                    baseSlot.appendChild(chosen);
+                    if (prev) recalcStacking(prev);
+                    recalcStacking(baseSlot);
+                    const baseScr = engine.getCardScript(baseCard);
+                    if (!engine.isCardSilenced(baseCard) && baseScr && typeof baseScr.onRaided === 'function') {
+                        baseScr.onRaided(engine, baseCard, chosen);
+                    }
+                    const rt = engine.getRuntime(chosen);
+                    rt.isRaided = true;
+                    rt.enteredThisTurn = true;
+                    rt.enteredByEffect = true;
+                    engine.recordCardEntered(chosen, d, prev?.id || '');
+                    const finishRaid = () => {
+                        updateSlotCounts();
+                        broadcastMyState();
+                        engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true, chosen));
+                    };
+                    if (baseSlot.closest('#my-energy-line') && emptySlots('#my-front-line .slot').length > 0) {
+                        engine.promptModal({
+                            title: 'レイド移動至前線', desc: '是否移動至フロントL？', cards: [chosen],
+                            customButtons: [
+                                { label: '移動至フロントL', color: '#4f9678', onClick: () => { moveCardStackToOtherLine(chosen, true); finishRaid(); } },
+                                { label: '留在能源L', color: '#7f8c8d', onClick: finishRaid }
+                            ]
+                        });
+                    } else {
+                        finishRaid();
+                    }
+                }
+            });
+        };
+        if (raidBases.length > 0 && freeSlots.length > 0 && !opts.raidOnly) {
+            engine.promptModal({
+                title: `選擇【${d?.name}】登場方式`, desc: '以レイド登場，或一般登場？', cards: [chosen],
+                customButtons: [
+                    { label: '以レイド登場', color: '#e67e22', onClick: doRaid },
+                    { label: opts.active ? '一般登場（アクティブ）' : '一般登場（レスト）', color: '#4f9678', onClick: doNormal }
+                ]
+            });
+        } else if (raidBases.length > 0 && (opts.raidOnly || freeSlots.length === 0)) {
+            doRaid();
+        } else if (!opts.raidOnly) {
+            doNormal();
+        } else {
+            done(false, chosen);
+        }
+    }
+
+    function countDistinctTraitFieldAndOutside(engine, trait) {
+        const names = new Set();
+        [...fieldTops(engine), ...outsideCards()].forEach(c => {
+            const d = engine.getCardDef(c);
+            if (d && hasTrait(d, trait) && d.name) names.add(d.name);
+        });
+        return names.size;
+    }
+
+    function meetsEnergy(engine, d) {
+        const en = engine.calculateMyEnergy();
+        const col = d?.requiredEnergy?.color;
+        const cnt = d?.requiredEnergy?.count || 0;
+        const avail = (col && col !== 'NONE') ? (en[col] || 0) : (en.ALL || 0);
+        return avail >= cnt;
+    }
+
+    // ==================== IMC (30) ====================
+
+    // 1. UA55BT/IMC-1-004 緒方 智絵里
+    S['UA55BT/IMC-1-004'] = {
+        onDiscardedFromHand(engine) {
+            const cands = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), 'BEYOND THE STARLIGHT'));
+            if (cands.length === 0) return;
+            engine.promptModal({
+                title: '緒方 智絵里：手牌置入場外強化', desc: '選最多 1 張［BEYOND THE STARLIGHT］BP+1000：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); }
+            });
+        }
+    };
+
+    // 2. UA55BT/IMC-1-009 川島 瑞樹
+    S['UA55BT/IMC-1-009'] = {
+        onPlay(engine, cardEl, done) {
+            cardEl.classList.remove('rest');
+            engine.drawCards(1);
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'YELLOW' && d.type === 'CHARACTER' && hasTrait(d, 'BEYOND THE STARLIGHT') && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+            });
+            if (cands.length === 0) { broadcastMyState(); done(); return; }
+            engine.promptModal({
+                title: '川島 瑞樹：登場［BEYOND THE STARLIGHT］', desc: '選最多 1 張 3 費以下 AP1 黃角色（每 1 點原必要能源自身 BP-1000）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    const baseReq = engine.getCardDef(sel[0])?.requiredEnergy?.count || 0;
+                    playOrRaidCard(engine, sel[0], { allowRaid: true, active: false }, (ok) => {
+                        if (ok && baseReq > 0 && cardEl.parentElement?.closest('#my-front-line, #my-energy-line')) {
+                            engine.addSlotBp(cardEl.parentElement, -baseReq * 1000);
+                        }
+                        done();
+                    });
+                }
+            });
+        }
+    };
+
+    // 3. UA55BT/IMC-1-011 城ヶ崎 莉嘉
+    S['UA55BT/IMC-1-011'] = {
+        onBpIncreased(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            if (!engine.isMyTurn || rt.usedOncePerTurn) return;
+            rt.usedOncePerTurn = true;
+            engine.addSlotBp(cardEl.parentElement, 1000);
+        }
+    };
+
+    // 4. UA55BT/IMC-1-012 城ヶ崎 莉嘉
+    function checkRikaSnipe(engine, cardEl) {
+        const rt = engine.getRuntime(cardEl);
+        if (rt.imc012SnipeTurn === engine.turnNumber && engine.getEffectiveCardBp(cardEl) >= 7000) {
+            rt.tempKeywords.SNIPE = 1;
+            engine.updateEnergyHUD();
+        }
+    }
+    S['UA55BT/IMC-1-012'] = {
+        onBpIncreased(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            if (engine.isMyTurn && !rt.usedOncePerTurn) {
+                rt.usedOncePerTurn = true;
+                engine.addSlotBp(cardEl.parentElement, 500);
+            }
+            checkRikaSnipe(engine, cardEl);
+        },
+        onPlay(engine, cardEl, done) {
+            engine.getRuntime(cardEl).imc012SnipeTurn = engine.turnNumber;
+            checkRikaSnipe(engine, cardEl);
+            done();
+        },
+        onAttack(engine, cardEl, done) {
+            if (engine.getEffectiveCardBp(cardEl) >= 5000) engine.drawCards(1);
+            done();
+        }
+    };
+
+    // 5. UA55BT/IMC-1-016 北条 加蓮
+    S['UA55BT/IMC-1-016'] = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            const step2 = () => {
+                const cands = outsideCards().filter(c => {
+                    const d = engine.getCardDef(c);
+                    return d && hasTrait(d, 'BEYOND THE STARLIGHT') && (d.requiredEnergy?.count || 0) <= 3;
+                });
+                if (cands.length === 0) { done(); return; }
+                engine.promptModal({
+                    title: '北条 加蓮：回收場外 3 費以下［BEYOND THE STARLIGHT］', desc: '選最多 1 張：',
+                    cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-hand-area')); done(); }
+                });
+            };
+            const h = handCards();
+            if (h.length === 0) { step2(); return; }
+            engine.promptModal({
+                title: '北条 加蓮：捨棄 1 張手牌', desc: '請選擇 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); step2(); }
+            });
+        },
+        canActivateMain(engine, cardEl) {
+            return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn && engine.getEffectiveCardBp(cardEl) >= 5000;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            const doBuff = () => {
+                const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+                if (others.length === 0) { done(); return; }
+                if (engine.getEffectiveCardBp(cardEl) >= 7000) {
+                    others.forEach(c => engine.addSlotBp(c.parentElement, 1000));
+                    done();
+                } else {
+                    engine.promptModal({
+                        title: '北条 加蓮：其他角色 BP+1000', desc: '選擇 1 張其他角色：', cards: others, selectCount: 1, upTo: false,
+                        onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); done(); }
+                    });
+                }
+            };
+            const top = deckCards().slice(-1)[0];
+            if (!top) { doBuff(); return; }
+            engine.promptModal({
+                title: '北条 加蓮：查看牌組頂', desc: `【${engine.getCardDef(top)?.name}】要置於牌組上方或場外？`, cards: [top],
+                customButtons: [
+                    { label: '置於牌組上方', color: '#4f9678', onClick: doBuff },
+                    { label: '置入場外', color: '#e67e22', onClick: () => { engine.moveCardToZone(top, document.getElementById('my-outside-area')); doBuff(); } }
+                ]
+            });
+        }
+    };
+
+    // 6. UA55BT/IMC-1-020 高森 藍子
+    S['UA55BT/IMC-1-020'] = {
+        onPlay(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            const effRaid = !!(rt?.enteredByEffect && rt?.isRaided);
+            pickOppFront(engine, cardEl, { title: '高森 藍子：レスト對手前線', desc: effRaid ? '選最多 1 張（レスト並凍結）：' : '選最多 1 張レスト：', max: 1, min: 0 }, (sel) => {
+                if (sel.length > 0) {
+                    engine.requestRestOpponentCard(sel[0]);
+                    if (effRaid) engine.requestFreezeOpponentCard(sel[0]);
+                }
+                done();
+            });
+        },
+        canActivateMain(engine, cardEl) {
+            return !!cardEl.parentElement?.closest('#my-front-line') && !cardEl.classList.contains('rest') && !engine.getRuntime(cardEl).usedOncePerTurn;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            broadcastMyState();
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && (matchesName(d, '本田 未央') || matchesName(d, '日野 茜')) && isRaidCard(d) && meetsEnergy(engine, d) && fieldTops(engine).some(fc => engine.canRaidOntoSlot(d, fc.parentElement));
+            });
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '高森 藍子：手牌レイド〈本田 未央〉／〈日野 茜〉', desc: '選最多 1 張レイド：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { allowRaid: true, raidOnly: true }, () => done()); else done(); }
+            });
+        }
+    };
+
+    // 7. UA55BT/IMC-1-024 日野 茜
+    S['UA55BT/IMC-1-024'] = {
+        onPlay(engine, cardEl, done) {
+            engine.addSlotBp(cardEl.parentElement, 1000);
+            const rt = engine.getRuntime(cardEl);
+            if (rt?.enteredByEffect && rt?.isRaided) {
+                rt.tempKeywords.DAMAGE = Math.max(rt.tempKeywords.DAMAGE || 0, 2);
+                engine.updateEnergyHUD();
+            }
+            done();
+        },
+        onAttack(engine, cardEl, done) {
+            engine.drawCards(1);
+            if (engine.myAttackCountThisTurn !== 1 || engine.getActiveApCards().length < 1) { done(); return; }
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && (matchesName(d, '本田 未央') || matchesName(d, '高森 藍子')) && isRaidCard(d) && meetsEnergy(engine, d) && fieldTops(engine).some(fc => engine.canRaidOntoSlot(d, fc.parentElement));
+            });
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '日野 茜：本回合首次攻擊可付 1 AP レイド', desc: '選最多 1 張手牌〈本田 未央〉／〈高森 藍子〉（支付 1 AP）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.payApForCard({ apCost: 1 });
+                    playOrRaidCard(engine, sel[0], { allowRaid: true, raidOnly: true }, () => done());
+                }
+            });
+        }
+    };
+
+    // 8. UA55BT/IMC-1-028 本田 未央
+    S['UA55BT/IMC-1-028'] = {
+        onPlay(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            const effRaid = !!(rt?.enteredByEffect && rt?.isRaided);
+            const step2 = () => {
+                if (!effRaid) { done(); return; }
+                const pp = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), 'ポジティブパッション'));
+                if (pp.length === 0) { done(); return; }
+                engine.promptModal({
+                    title: '本田 未央②：活動［ポジティブパッション］', desc: '由效果レイド登場：選最多 1 張活動：', cards: pp, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => { if (sel.length > 0) { sel[0].classList.remove('rest'); broadcastMyState(); } done(); }
+                });
+            };
+            const bounceCands = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), 'ポジティブパッション') && (engine.getCardDef(c)?.requiredEnergy?.count || 0) <= 3);
+            if (bounceCands.length === 0) { step2(); return; }
+            engine.promptModal({
+                title: '本田 未央①：彈回 3 費以下［ポジティブパッション］登場／レイド', desc: '選最多 1 張退回手牌：',
+                cards: bounceCands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { step2(); return; }
+                    engine.bounceSlotTopCardToHand(sel[0].parentElement);
+                    const playCands = handCards().filter(c => {
+                        const d = engine.getCardDef(c);
+                        return d && (matchesName(d, '日野 茜') || matchesName(d, '高森 藍子')) && (d.apCost || 0) <= 1 && meetsEnergy(engine, d);
+                    });
+                    if (playCands.length === 0) { step2(); return; }
+                    engine.promptModal({
+                        title: '本田 未央①：登場／レイド〈日野 茜〉／〈高森 藍子〉', desc: '選最多 1 張：', cards: playCands, selectCount: 1, upTo: true,
+                        onConfirm: (psel) => { if (psel.length > 0) playOrRaidCard(engine, psel[0], { allowRaid: true, active: false }, step2); else step2(); }
+                    });
+                }
+            });
+        }
+    };
+
+    // 9. UA55BT/IMC-1-029 BEYOND THE STARLIGHT
+    S['UA55BT/IMC-1-029'] = {
+        onPlay(engine, cardEl, done) { cardEl.classList.remove('rest'); broadcastMyState(); done(); },
+        canActivateMain(engine, cardEl) {
+            const chars = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            const opt1 = handCards().length > 0 && chars.length > 0;
+            const allBts = chars.length > 0 && chars.every(c => hasTrait(engine.getCardDef(c), 'BEYOND THE STARLIGHT'));
+            const opt2 = !cardEl.classList.contains('rest') && allBts && chars.some(c => engine.getEffectiveCardBp(c) >= 7000);
+            return opt1 || opt2;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const chars = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            const btns = [];
+            if (handCards().length > 0 && chars.length > 0) {
+                btns.push({
+                    label: '① 棄 1 手牌：キャラ BP+1000（棄 Special 則 BP+3000）', color: '#4f9678',
+                    onClick: () => {
+                        engine.promptModal({
+                            title: 'BEYOND THE STARLIGHT：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                            onConfirm: (dsel) => {
+                                if (dsel.length === 0) { done(); return; }
+                                const dd = engine.getCardDef(dsel[0]);
+                                const isSpec = dd?.compiledRules?.trigger?.type === 'SPECIAL' || (dd?.triggerText || '').includes('[スペシャル]');
+                                engine.moveCardToZone(dsel[0], document.getElementById('my-outside-area'));
+                                engine.promptModal({
+                                    title: `選擇 BP+${isSpec ? 3000 : 1000} 的角色`, desc: '選最多 1 張：', cards: chars, selectCount: 1, upTo: true,
+                                    onConfirm: (csel) => { if (csel.length > 0) engine.addSlotBp(csel[0].parentElement, isSpec ? 3000 : 1000); done(); }
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+            const allBts = chars.length > 0 && chars.every(c => hasTrait(engine.getCardDef(c), 'BEYOND THE STARLIGHT'));
+            const bp7k = chars.filter(c => engine.getEffectiveCardBp(c) >= 7000);
+            if (!cardEl.classList.contains('rest') && allBts && bp7k.length > 0) {
+                btns.push({
+                    label: '② 橫置此場地：BP7000+ 角色獲得 [インパクト(1)]', color: '#e67e22',
+                    onClick: () => {
+                        cardEl.classList.add('rest');
+                        broadcastMyState();
+                        engine.promptModal({
+                            title: '選擇 BP7000+ 角色賦予 [インパクト(1)]', desc: '選 1 張：', cards: bp7k, selectCount: 1, upTo: false,
+                            onConfirm: (csel) => {
+                                if (csel.length > 0) {
+                                    const trt = engine.getRuntime(csel[0]);
+                                    trt.tempKeywords.IMPACT = Math.max(trt.tempKeywords.IMPACT || 0, 1);
+                                    engine.updateEnergyHUD();
+                                }
+                                done();
+                            }
+                        });
+                    }
+                });
+            }
+            if (btns.length === 0) { done(); return; }
+            btns.push({ label: '取消', color: '#7f8c8d', onClick: done });
+            engine.promptModal({ title: 'BEYOND THE STARLIGHT［起動メイン］', desc: '選擇發動效果：', cards: [cardEl], customButtons: btns });
+        }
+    };
+
+    // 10. UA55BT/IMC-1-033 ミツボシ☆☆★
+    S['UA55BT/IMC-1-033'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(6, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const picked = new Set();
+            const pickName = (name, next) => {
+                const cands = top.filter(c => !picked.has(c) && matchesName(engine.getCardDef(c), name));
+                if (cands.length === 0) { next(); return; }
+                engine.promptModal({
+                    title: `ミツボシ☆☆★：選〈${name}〉`, desc: `選最多 1 張〈${name}〉加入手牌：`, cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        if (sel.length > 0) { picked.add(sel[0]); engine.recordDeckReveal(sel[0]); engine.moveCardToZone(sel[0], document.getElementById('my-hand-area')); }
+                        next();
+                    }
+                });
+            };
+            pickName('本田 未央', () => pickName('日野 茜', () => pickName('高森 藍子', () => {
+                top.filter(c => !picked.has(c)).forEach(c => moveToDeckBottom(c));
+                done();
+            })));
+        }
+    };
+
+    // 11. UA55BT/IMC-1-036 木村 夏樹
+    S['UA55BT/IMC-1-036'] = {
+        getContinuousBpBonus(engine) { return (engine.isMyTurn && engine.enteredByEffectThisTurn) ? 1000 : 0; }
+    };
+
+    // 12. UA55BT/IMC-1-037 木村 夏樹
+    S['UA55BT/IMC-1-037'] = {
+        onPlay(engine, cardEl, done) {
+            if (engine.getRuntime(cardEl)?.enteredByEffect) engine.drawCards(1);
+            done();
+        },
+        onAttack(engine, cardEl, done) {
+            if (engine.getActiveApCards().length < 1) { done(); return; }
+            engine.promptModal({
+                title: '木村 夏樹：可付 1 AP 獲得 [インパクト(1)]', desc: '是否支付 1 AP？', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '支付 1 AP 獲得 [インパクト(1)]', color: '#e67e22',
+                        onClick: () => {
+                            engine.payApForCard({ apCost: 1 });
+                            const rt = engine.getRuntime(cardEl);
+                            rt.tempKeywords.IMPACT = Math.max(rt.tempKeywords.IMPACT || 0, 1);
+                            engine.updateEnergyHUD();
+                            done();
+                        }
+                    },
+                    { label: '不支付', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 13 & 30. UA55BT/IMC-1-039 & UAPB/IMC-1-039 小日向 美穂
+    const imc039 = {
+        getContinuousBpBonus(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            return (engine.isMyTurn && (rt?.enteredByEffect || rt?.movedOutsideMovePhaseThisTurn)) ? 1000 : 0;
+        },
+        canActivateMain(engine, cardEl) {
+            if (!cardEl.parentElement?.closest('#my-energy-line') || handCards().length === 0 || emptySlots('#my-front-line .slot').length === 0) return false;
+            return frontTops(engine).filter(c => hasTrait(engine.getCardDef(c), 'ガールズ・イン・ザ・フロンティア')).length >= 3;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.promptModal({
+                title: '小日向 美穂：棄 1 手牌移動至前線', desc: '請選擇 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0 && moveCardStackToOtherLine(cardEl, true)) {
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        const rt = engine.getRuntime(cardEl);
+                        rt.movedOutsideMovePhaseThisTurn = true;
+                        rt.imc039RetreatTurn = engine.turnNumber;
+                    }
+                    done();
+                }
+            });
+        },
+        onAttackEnd(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            if (rt.imc039RetreatTurn === engine.turnNumber && cardEl.parentElement?.closest('#my-front-line')) {
+                rt.imc039RetreatTurn = 0;
+                moveCardStackToOtherLine(cardEl, false);
+            }
+            done();
+        }
+    };
+    S['UA55BT/IMC-1-039'] = imc039;
+    S['UAPB/IMC-1-039'] = imc039;
+
+    // 14. UA55BT/IMC-1-043 渋谷 凛
+    S['UA55BT/IMC-1-043'] = {
+        onRetire(engine, cardEl, done) {
+            const bases = (engine.getRuntime(cardEl)?.lastRaidBases || []).filter(c => c.parentElement?.id === 'my-outside-area');
+            if (bases.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '渋谷 凛［退場時］：回收レイド元', desc: '選最多 1 張レイド元返回手牌：', cards: bases, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-hand-area')); done(); }
+            });
+        },
+        onAttack(engine, cardEl, done) {
+            const allies = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (allies.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '渋谷 凛：可將 1 角色置於牌組底翻 3 張特召', desc: '選最多 1 張我方角色置於牌組底：', cards: allies, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    moveToDeckBottom(sel[0]);
+                    const dc = deckCards();
+                    const n = Math.min(3, dc.length);
+                    if (n === 0) { done(); return; }
+                    const top = dc.slice(dc.length - n).reverse();
+                    const cands = top.filter(c => {
+                        const d = engine.getCardDef(c);
+                        return d && d.color === 'BLUE' && d.type === 'CHARACTER' && hasTrait(d, 'ガールズ・イン・ザ・フロンティア');
+                    });
+                    if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+                    engine.promptModal({
+                        title: '渋谷 凛：牌組頂 3 張登場藍［ガールズ・イン・ザ・フロンティア］', desc: '選最多 1 張レスト登場：',
+                        cards: cands, selectCount: 1, upTo: true,
+                        onConfirm: (psel) => {
+                            const pSet = new Set(psel);
+                            top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                            if (psel.length === 0) { done(); return; }
+                            playOrRaidCard(engine, psel[0], { active: false }, (ok, playedEl) => {
+                                if (!ok || handCards().length === 0) { done(); return; }
+                                engine.promptModal({
+                                    title: '渋谷 凛：可棄 1 手牌將登場角色轉為活動', desc: '選最多 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: true,
+                                    onConfirm: (dsel) => {
+                                        if (dsel.length > 0) {
+                                            engine.moveCardToZone(dsel[0], document.getElementById('my-outside-area'));
+                                            playedEl.classList.remove('rest');
+                                            broadcastMyState();
+                                        }
+                                        done();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+        }
+    };
+
+    // 15. UA55BT/IMC-1-049 一ノ瀬 志希
+    S['UA55BT/IMC-1-049'] = {
+        onPlay(engine, cardEl, done) {
+            pickOppFront(engine, cardEl, {
+                title: '一ノ瀬 志希：彈回 BP2500↓ 或 BP4500↑', desc: '選最多 1 張彈回對手手牌：', max: 1, min: 0,
+                filter: (c) => { const bp = engine.getEffectiveCardBp(c); return bp <= 2500 || bp >= 4500; }
+            }, (sel) => {
+                if (sel.length > 0) engine.requestBounceOpponentCard(sel[0]);
+                done();
+            });
+        },
+        onAttack(engine, cardEl, done) {
+            engine.drawCards(1);
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '一ノ瀬 志希：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+            });
+        }
+    };
+
+    // 16. UA55BT/IMC-1-057 宮本 フレデリカ
+    S['UA55BT/IMC-1-057'] = {
+        onAttackBattleLoss(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            if (rt.usedOncePerTurn) return;
+            rt.usedOncePerTurn = true;
+            cardEl.classList.remove('rest');
+            broadcastMyState();
+        },
+        onPlay(engine, cardEl, done) {
+            const finishDraw = () => {
+                const oppHigh = engine.getSlotTopCards('#opp-front-line .slot, #opp-energy-line .slot').some(c => engine.getEffectiveCardBp(c) >= 4500);
+                if (oppHigh) engine.drawCards(1);
+                done();
+            };
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'BLUE' && d.type === 'CHARACTER' && hasTrait(d, 'LiPPS') && (d.requiredEnergy?.count || 0) <= 2;
+            });
+            if (cands.length === 0) { finishDraw(); return; }
+            engine.promptModal({
+                title: '宮本 フレデリカ：登場 2 費以下藍［LiPPS］', desc: '選最多 1 張レスト登場：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, finishDraw); else finishDraw(); }
+            });
+        }
+    };
+
+    // 17. UA55BT/IMC-1-061 塩見 周子
+    S['UA55BT/IMC-1-061'] = {
+        onUnblockedAttack(engine, cardEl, done) {
+            engine.promptModal({
+                title: '塩見 周子：未阻擋可抽 1 張', desc: '是否抽 1 張？', cards: [cardEl],
+                customButtons: [
+                    { label: '抽 1 張', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                    { label: '不抽', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        onPlay(engine, cardEl, done) {
+            cardEl.classList.remove('rest');
+            broadcastMyState();
+            engine.promptModal({
+                title: '塩見 周子：可活動 1 張 AP（攻擊階段結束時回手）', desc: '是否將 1 張 AP 轉為アクティブ？', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '活動 1 張 AP', color: '#e67e22',
+                        onClick: () => {
+                            engine.activateMyApCards(1);
+                            engine.getRuntime(cardEl).imc061BounceTurn = engine.turnNumber;
+                            done();
+                        }
+                    },
+                    { label: '不活動 AP', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        onAttackPhaseEnd(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            if (rt.imc061BounceTurn === engine.turnNumber && cardEl.parentElement?.closest('#my-front-line, #my-energy-line')) {
+                rt.imc061BounceTurn = 0;
+                engine.bounceSlotTopCardToHand(cardEl.parentElement);
+            }
+            done();
+        }
+    };
+
+    // 18. UA55BT/IMC-1-065 Never say never
+    S['UA55BT/IMC-1-065'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'BLUE' && d.type === 'CHARACTER' && hasTrait(d, 'ガールズ・イン・ザ・フロンティア');
+            });
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: 'Never say never：翻 3 登場／レイド', desc: '選最多 1 張藍［ガールズ・イン・ザ・フロンティア］：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (sel.length > 0) playOrRaidCard(engine, sel[0], { allowRaid: true, active: false }, () => done());
+                    else done();
+                }
+            });
+        }
+    };
+
+    // 19. UA55BT/IMC-1-068 神崎 蘭子
+    S['UA55BT/IMC-1-068'] = {
+        onPlay(engine, cardEl, done) {
+            const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            const btns = [];
+            if (others.length > 0) {
+                btns.push({
+                    label: '① 退場其他 1 角色：抽 2 並登場最多 2 張 3 費↓ AP1 紅［お願い！シンデレラ］', color: '#4f9678',
+                    onClick: () => {
+                        engine.promptModal({
+                            title: '神崎 蘭子：選擇退場的其他角色', desc: '選 1 張退場：', cards: others, selectCount: 1, upTo: false,
+                            onConfirm: (sel) => {
+                                if (sel.length === 0) { done(); return; }
+                                engine.retireCardFromSlot(sel[0].parentElement, () => {
+                                    engine.drawCards(2);
+                                    const playOne = (remain) => {
+                                        if (remain <= 0) { done(); return; }
+                                        const cands = handCards().filter(c => {
+                                            const d = engine.getCardDef(c);
+                                            return d && d.color === 'RED' && d.type === 'CHARACTER' && hasTrait(d, 'お願い！シンデレラ') && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+                                        });
+                                        if (cands.length === 0 || emptySlots('#my-front-line .slot, #my-energy-line .slot').length === 0) { done(); return; }
+                                        engine.promptModal({
+                                            title: `神崎 蘭子：登場紅［お願い！シンデレラ］（剩餘 ${remain}）`, desc: '選最多 1 張レスト登場：',
+                                            cards: cands, selectCount: 1, upTo: true,
+                                            onConfirm: (psel) => { if (psel.length > 0) playOrRaidCard(engine, psel[0], { active: false }, () => playOne(remain - 1)); else done(); }
+                                        });
+                                    };
+                                    playOne(2);
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+            if (countDistinctTraitFieldAndOutside(engine, 'お願い！シンデレラ') >= 9) {
+                btns.push({
+                    label: '② 9 種以上：退場對手前線 BP5000 以下 1 張', color: '#e67e22',
+                    onClick: () => {
+                        pickOppFront(engine, cardEl, { title: '神崎 蘭子：退場 BP5000 以下', desc: '選最多 1 張：', max: 1, min: 0, maxBp: 5000 }, (sel) => {
+                            if (sel.length > 0) engine.requestRetireOpponentCard(sel[0]);
+                            done();
+                        });
+                    }
+                });
+            }
+            if (btns.length === 0) { done(); return; }
+            btns.push({ label: '不發動', color: '#7f8c8d', onClick: done });
+            engine.promptModal({ title: '神崎 蘭子［登場時］', desc: '請選擇最多 1 項效果：', cards: [cardEl], customButtons: btns });
+        }
+    };
+
+    // 20. UA55BT/IMC-1-070 城ヶ崎 美嘉
+    S['UA55BT/IMC-1-070'] = {
+        getContinuousBpBonus(engine) { return countDistinctTraitFieldAndOutside(engine, 'お願い！シンデレラ') >= 6 ? 1000 : 0; }
+    };
+
+    // 21. UA55BT/IMC-1-072 多田 李衣菜
+    S['UA55BT/IMC-1-072'] = {
+        onBattleWin(engine, cardEl, done) {
+            if (countDistinctTraitFieldAndOutside(engine, 'お願い！シンデレラ') < 9) { done(); return; }
+            engine.promptModal({
+                title: '多田 李衣菜：戰鬥勝利可抽 1 張', desc: '是否抽 1 張？', cards: [cardEl],
+                customButtons: [
+                    { label: '抽 1 張', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                    { label: '不抽', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        onPlay(engine, cardEl, done) {
+            const cands = handCards().filter(c => hasTrait(engine.getCardDef(c), 'お願い！シンデレラ'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '多田 李衣菜：棄［お願い！シンデレラ］轉為活動', desc: '選最多 1 張置入場外：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        cardEl.classList.remove('rest');
+                        broadcastMyState();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 22. UA55BT/IMC-1-073 双葉 杏
+    S['UA55BT/IMC-1-073'] = {
+        cannotPlayFront: true,
+        onPlay(engine, cardEl, done) {
+            if (countDistinctTraitFieldAndOutside(engine, 'お願い！シンデレラ') < 9) {
+                engine.drawCards(1);
+                done();
+                return;
+            }
+            const dc = deckCards();
+            const n = Math.min(2, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            engine.promptModal({
+                title: '双葉 杏（9 種+）：翻 2 選 1 入牌其餘入墓', desc: '選最多 1 張加入手牌：', cards: top, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-hand-area')));
+                    top.filter(c => !pSet.has(c)).forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area')));
+                    done();
+                }
+            });
+        }
+    };
+
+    // 23. UA55BT/IMC-1-074 三村 かな子
+    S['UA55BT/IMC-1-074'] = {
+        onAttack(engine, cardEl, done) {
+            if (countDistinctTraitFieldAndOutside(engine, 'お願い！シンデレラ') < 9) { done(); return; }
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '三村 かな子：最多 2 角色 BP+1000', desc: '選最多 2 張我方角色：', cards: cs, selectCount: 2, upTo: true,
+                onConfirm: (sel) => { sel.forEach(c => engine.addSlotBp(c.parentElement, 1000)); done(); }
+            });
+        }
+    };
+
+    // 24. UA55BT/IMC-1-078 アナスタシア
+    S['UA55BT/IMC-1-078'] = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(6, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'RED' && d.type === 'CHARACTER' && hasTrait(d, 'Starry-Go-Round') && (d.requiredEnergy?.count || 0) === 2;
+            });
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: 'アナスタシア：翻 6 登場 2 費紅［Starry-Go-Round］', desc: '選最多 1 張レスト登場：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, () => done());
+                    else done();
+                }
+            });
+        }
+    };
+
+    // 25. UA55BT/IMC-1-087 前川 みく
+    S['UA55BT/IMC-1-087'] = {
+        onPlay(engine, cardEl, done) {
+            const fieldCnt = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), 'Starry-Go-Round') && (engine.getCardDef(c)?.requiredEnergy?.count || 0) === 2).length;
+            const maxPick = fieldCnt >= 3 ? 2 : 1;
+            const cands = outsideCards().filter(c => hasTrait(engine.getCardDef(c), 'Starry-Go-Round') && (engine.getCardDef(c)?.requiredEnergy?.count || 0) === 2);
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: `前川 みく：回收 2 費［Starry-Go-Round］（最多 ${maxPick}）`, desc: `選最多 ${maxPick} 張加入手牌：`,
+                cards: cands, selectCount: maxPick, upTo: true,
+                onConfirm: (sel) => { sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-hand-area'))); done(); }
+            });
+        },
+        onAttack(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '前川 みく：BP+1000', desc: '選最多 1 張我方角色：', cards: cs, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); done(); }
+            });
+        }
+    };
+
+    // 26. UA55BT/IMC-1-093 島村 卯月
+    S['UA55BT/IMC-1-093'] = {
+        onPlay(engine, cardEl, done) {
+            const cnt = countDistinctTraitFieldAndOutside(engine, 'お願い！シンデレラ');
+            if (cnt < 6) { done(); return; }
+            const cands = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), 'お願い！シンデレラ'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: `島村 卯月（${cnt} 種）：強化［お願い！シンデレラ］`, desc: cnt >= 9 ? '選最多 1 張 BP+1000 與 [インパクト(1)]：' : '選最多 1 張 BP+1000：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.addSlotBp(sel[0].parentElement, 1000);
+                        if (cnt >= 9) {
+                            const trt = engine.getRuntime(sel[0]);
+                            trt.tempKeywords.IMPACT = Math.max(trt.tempKeywords.IMPACT || 0, 1);
+                            engine.updateEnergyHUD();
+                        }
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 27. UA55ST/IMC-1-110 城ヶ崎 莉嘉
+    S['UA55ST/IMC-1-110'] = {
+        canActivateMain(engine, cardEl) {
+            return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn && engine.getEffectiveCardBp(cardEl) >= 4000;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            const highCs = cs.filter(c => engine.getEffectiveCardBp(c) >= 3000);
+            engine.promptModal({
+                title: '城ヶ崎 莉嘉［起動メイン］', desc: '請選擇 1 項效果：', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '① 任意角色 1 張 BP+1000', color: '#4f9678',
+                        onClick: () => {
+                            if (cs.length === 0) { done(); return; }
+                            engine.promptModal({ title: 'BP+1000', desc: '選擇 1 張角色：', cards: cs, selectCount: 1, upTo: false, onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); done(); } });
+                        }
+                    },
+                    {
+                        label: '② BP3000 以上角色 1 張 BP+2000', color: '#e67e22',
+                        onClick: () => {
+                            if (highCs.length === 0) { done(); return; }
+                            engine.promptModal({ title: 'BP+2000', desc: '選擇 1 張 BP3000+ 角色：', cards: highCs, selectCount: 1, upTo: false, onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 2000); done(); } });
+                        }
+                    }
+                ]
+            });
+        }
+    };
+
+    // 28. UA55ST/IMC-1-111 本田 未央
+    S['UA55ST/IMC-1-111'] = {
+        onPlay(engine, cardEl, done) {
+            const cands = outsideCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'YELLOW' && hasTrait(d, 'ポジティブパッション') && isRaidCard(d);
+            });
+            if (engine.getActiveApCards().length < 1 || cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '本田 未央：可付 1 AP 回收場外レイド黃［ポジティブパッション］', desc: '選最多 1 張（支付 1 AP）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.payApForCard({ apCost: 1 });
+                        engine.moveCardToZone(sel[0], document.getElementById('my-hand-area'));
+                    }
+                    done();
+                }
+            });
+        },
+        onAttack(engine, cardEl, done) {
+            const hasPP = fieldTops(engine).some(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'YELLOW' && hasTrait(d, 'ポジティブパッション') && isRaidCard(d);
+            });
+            if (!hasPP) { done(); return; }
+            engine.drawCards(1);
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '本田 未央：捨棄 1 張手牌', desc: '請選擇 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+            });
+        }
+    };
+
+    // 29. UA55ST/IMC-1-112 渋谷 凛
+    S['UA55ST/IMC-1-112'] = {
+        onPlay(engine, cardEl, done) {
+            const allies = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (allies.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '渋谷 凛：可將 1 角色置於牌組底翻 3 張', desc: '選最多 1 張置於牌組底：', cards: allies, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    moveToDeckBottom(sel[0]);
+                    const dc = deckCards();
+                    const n = Math.min(3, dc.length);
+                    if (n === 0) { done(); return; }
+                    const top = dc.slice(dc.length - n).reverse();
+                    const cands = top.filter(c => {
+                        const d = engine.getCardDef(c);
+                        return d && d.color === 'BLUE' && d.type === 'CHARACTER' && hasTrait(d, 'ガールズ・イン・ザ・フロンティア');
+                    });
+                    const pickHand = (rem) => {
+                        if (rem.length === 0) { done(); return; }
+                        engine.promptModal({
+                            title: '渋谷 凛：從剩餘中選 1 張加入手牌', desc: '請選擇 1 張加入手牌，其餘置於牌組底：',
+                            cards: rem, selectCount: 1, upTo: false,
+                            onConfirm: (hsel) => {
+                                const hSet = new Set(hsel);
+                                hsel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-hand-area')));
+                                rem.filter(c => !hSet.has(c)).forEach(c => moveToDeckBottom(c));
+                                done();
+                            }
+                        });
+                    };
+                    if (cands.length === 0) { pickHand(top); return; }
+                    engine.promptModal({
+                        title: '渋谷 凛：登場 1 張藍［ガールズ・イン・ザ・フロンティア］', desc: '選最多 1 張レスト登場：',
+                        cards: cands, selectCount: 1, upTo: true,
+                        onConfirm: (psel) => {
+                            const rem = top.filter(c => !psel.includes(c));
+                            if (psel.length > 0) playOrRaidCard(engine, psel[0], { active: false }, () => pickHand(rem));
+                            else pickHand(rem);
+                        }
+                    });
+                }
+            });
+        }
+    };
+
+    // ==================== CGH (38) ====================
+
+    // 31. EX02BT/CGH-2-003 C.C.
+    S['EX02BT/CGH-2-003'] = {
+        onPlay(engine, cardEl, done) {
+            pickOppFront(engine, cardEl, { title: 'C.C.：彈回／退場 BP3000 以下', desc: '選最多 1 張（若為レスト改為退場）：', max: 1, min: 0, maxBp: 3000 }, (sel) => {
+                if (sel.length > 0) {
+                    if (sel[0].classList.contains('rest')) engine.requestRetireOpponentCard(sel[0]);
+                    else engine.requestBounceOpponentCard(sel[0]);
+                }
+                done();
+            });
+        }
+    };
+
+    // 32. EX02BT/CGH-2-008 ゼロ
+    S['EX02BT/CGH-2-008'] = {
+        aliasNames: ['ルルーシュ・ランペルージ'],
+        onPlay(engine, cardEl, done) {
+            const cands = frontTops(engine).filter(c => !c.classList.contains('rest') && hasTrait(engine.getCardDef(c), '黒の騎士団'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'ゼロ：橫置前線活動［黒の騎士団］', desc: '選最多 1 張橫置（對手亦須橫置前線 1 張活動角色）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    sel[0].classList.add('rest');
+                    broadcastMyState();
+                    pickOppFront(engine, cardEl, { title: 'ゼロ：對手前線活動角色 1 張橫置', desc: '選 1 張橫置：', max: 1, min: 1, onlyActive: true }, (osel) => {
+                        if (osel.length > 0) engine.requestRestOpponentCard(osel[0]);
+                        done();
+                    });
+                }
+            });
+        }
+    };
+
+    // 33. EX02BT/CGH-2-011 ラクシャータ・チャウラー
+    S['EX02BT/CGH-2-011'] = {
+        onPlay(engine, cardEl, done) {
+            const cands = outsideCards().filter(c => hasTrait(engine.getCardDef(c), 'KMF'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'ラクシャータ：場外［KMF］置於牌組頂', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-deck-area')); done(); }
+            });
+        }
+    };
+
+    // 34. EX02BT/CGH-2-016 ロロ・ランペルージ
+    S['EX02BT/CGH-2-016'] = {
+        onPlay(engine, cardEl, done) {
+            if (engine.getActiveApCards().length < 1) { done(); return; }
+            const cands = engine.getSlotTopCards('#opp-front-line .slot, #opp-energy-line .slot').filter(c => {
+                if (engine.isOppCardUntargetable(c, cardEl)) return false;
+                const d = engine.getCardDef(c);
+                return d && d.type === 'CHARACTER' && (d.effectText || '').includes('[起動メイン]') && engine.getEffectiveCardBp(c) <= 3000 && (d.generatedEnergy?.count ?? 1) <= 1;
+            });
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'ロロ・ランペルージ：可付 1 AP 退場［起動メイン］角色', desc: '選最多 1 張 BP3000↓ 產能 1↓ 的對手［起動メイン］角色（支付 1 AP）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.payApForCard({ apCost: 1 });
+                        engine.requestRetireOpponentCard(sel[0]);
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 35. EX02BT/CGH-2-020 天子
+    S['EX02BT/CGH-2-020'] = {
+        onPlay(engine, cardEl, done) {
+            if (cardEl.parentElement?.closest('#my-energy-line') && frontTops(engine).some(c => matchesName(engine.getCardDef(c), '黎 星刻') || matchesName(engine.getCardDef(c), '神虎'))) {
+                cardEl.classList.remove('rest');
+                broadcastMyState();
+            }
+            done();
+        },
+        onAllyHandDiscarded(engine, cardEl, done, ctx) {
+            const discEl = ctx?.discardedCardEl;
+            if (!engine.isMyTurn || cardEl.classList.contains('rest') || !discEl || discEl.parentElement?.id !== 'my-outside-area') { done(); return; }
+            const hasPair = fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '黎 星刻') || matchesName(engine.getCardDef(c), '神虎'));
+            if (!hasPair) { done(); return; }
+            engine.promptModal({
+                title: '天子：橫置回收被棄置卡片', desc: `若是由〈黎 星刻〉／〈神虎〉效果棄置【${engine.getCardDef(discEl)?.name}】，是否橫置〈天子〉將其回手？`,
+                cards: [cardEl, discEl],
+                customButtons: [
+                    {
+                        label: '橫置並回收', color: '#4f9678',
+                        onClick: () => {
+                            cardEl.classList.add('rest');
+                            engine.moveCardToZone(discEl, document.getElementById('my-hand-area'));
+                            broadcastMyState();
+                            done();
+                        }
+                    },
+                    { label: '不發動', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 36. EX02BT/CGH-2-028 蜃気楼
+    S['EX02BT/CGH-2-028'] = {
+        canActivateMain(engine, cardEl) {
+            if (!cardEl.parentElement?.closest('#my-front-line') || engine.getRuntime(cardEl).usedOncePerTurn) return false;
+            return engine.getSlotTopCards('#opp-front-line .slot, #opp-energy-line .slot').some(c => c.classList.contains('rest'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const rt = engine.getRuntime(cardEl);
+            rt.usedOncePerTurn = true;
+            engine.drawCards(1);
+            rt.tempKeywords.UNTARGETABLE_BY = ['CHARACTER', 'TRIGGER'];
+            engine.updateEnergyHUD();
+            done();
+        }
+    };
+
+    // 37. EX02BT/CGH-2-030 神虎
+    S['EX02BT/CGH-2-030'] = {
+        onAttackPhaseEnd(engine, cardEl, done) {
+            if (!cardEl.parentElement?.closest('#my-front-line')) { done(); return; }
+            const h = handCards();
+            if (h.length === 0) { engine.retireCardFromSlot(cardEl.parentElement, done); return; }
+            engine.promptModal({
+                title: '神虎：維持代價', desc: '選擇 1 張手牌置入場外，或不選將〈神虎〉退場：', cards: h, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) { engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+                    else engine.retireCardFromSlot(cardEl.parentElement, done);
+                }
+            });
+        },
+        onPlay(engine, cardEl, done) {
+            const step2 = () => {
+                const tenshis = energyTops(engine).filter(c => matchesName(engine.getCardDef(c), '天子'));
+                if (tenshis.length === 0) { done(); return; }
+                engine.promptModal({
+                    title: '神虎：活動能源L〈天子〉', desc: '選最多 1 張：', cards: tenshis, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => { if (sel.length > 0) { sel[0].classList.remove('rest'); broadcastMyState(); } done(); }
+                });
+            };
+            pickOppFront(engine, cardEl, { title: '神虎：彈回 BP3500 以下', desc: '選最多 1 張彈回對手手牌：', max: 1, min: 0, maxBp: 3500 }, (sel) => {
+                if (sel.length > 0) engine.requestBounceOpponentCard(sel[0]);
+                step2();
+            });
+        }
+    };
+
+    // 38. EX02BT/CGH-2-032 永続調和の契り
+    S['EX02BT/CGH-2-032'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(7, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const picked = new Set();
+            const pickStep = (fn, title, next) => {
+                const cands = top.filter(c => !picked.has(c) && fn(engine.getCardDef(c)));
+                if (cands.length === 0) { next(); return; }
+                engine.promptModal({
+                    title, desc: '選最多 1 張加入手牌：', cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        if (sel.length > 0) { picked.add(sel[0]); engine.recordDeckReveal(sel[0]); engine.moveCardToZone(sel[0], document.getElementById('my-hand-area')); }
+                        next();
+                    }
+                });
+            };
+            pickStep((d) => matchesName(d, '黎 星刻') || matchesName(d, '神虎'), '永続調和の契り：選〈黎 星刻〉／〈神虎〉', () => {
+                pickStep((d) => matchesName(d, '天子'), '永続調和の契り：選〈天子〉', () => {
+                    top.filter(c => !picked.has(c)).forEach(c => moveToDeckBottom(c));
+                    done();
+                });
+            });
+        }
+    };
+
+    // 39. EX02BT/CGH-2-033 神虎輝く刻
+    S['EX02BT/CGH-2-033'] = {
+        getApDiscount(engine) { return frontTops(engine).some(c => matchesName(engine.getCardDef(c), '神虎')) ? 1 : 0; },
+        onEventPlay(engine, cardEl, done) {
+            const cands = frontTops(engine).filter(c => hasTrait(engine.getCardDef(c), '中華連邦'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '神虎輝く刻', desc: '選 1 張前線［中華連邦］BP+1000 與 [2回アタック]：', cards: cands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.addSlotBp(sel[0].parentElement, 1000);
+                        engine.getRuntime(sel[0]).tempKeywords.DOUBLE_ATTACK = 1;
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 40. EX02BT/CGH-2-034 絶対停止のギアス
+    S['EX02BT/CGH-2-034'] = {
+        onEventPlay(engine, cardEl, done) {
+            const hasRolo = fieldTops(engine).some(c => matchesName(engine.getCardDef(c), 'ロロ・ランペルージ') || matchesName(engine.getCardDef(c), 'ヴィンセント（ロロ機）'));
+            engine.promptModal({
+                title: '絶対停止のギアス', desc: '請選擇 1 項效果：', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: hasRolo ? '① 對手前線 1 張レスト＋凍結＋抽 1' : '① 對手前線 1 張レスト', color: '#4f9678',
+                        onClick: () => {
+                            pickOppFront(engine, cardEl, { title: '絶対停止のギアス：レスト對手', desc: '選最多 1 張：', max: 1, min: 0 }, (sel) => {
+                                if (sel.length > 0) {
+                                    engine.requestRestOpponentCard(sel[0]);
+                                    if (hasRolo) { engine.requestFreezeOpponentCard(sel[0]); engine.drawCards(1); }
+                                }
+                                done();
+                            });
+                        }
+                    },
+                    {
+                        label: '② 退場對手前線レスト角色 1 張', color: '#e67e22',
+                        onClick: () => {
+                            pickOppFront(engine, cardEl, { title: '絶対停止のギアス：退場レスト角色', desc: '選最多 1 張：', max: 1, min: 0, onlyRest: true }, (sel) => {
+                                if (sel.length > 0) engine.requestRetireOpponentCard(sel[0]);
+                                done();
+                            });
+                        }
+                    }
+                ]
+            });
+        }
+    };
+
+    // 41. EX02BT/CGH-2-039 C.C.
+    S['EX02BT/CGH-2-039'] = {
+        canActivateFromOutside(engine) {
+            if (engine.usedNamedAbilityThisTurn.has('CC_cgh2039')) return false;
+            return handCards().filter(c => engine.getCardDef(c)?.color === 'PURPLE').length >= 2;
+        },
+        onActivateFromOutside(engine, cardEl, done) {
+            const purples = handCards().filter(c => engine.getCardDef(c)?.color === 'PURPLE');
+            if (purples.length < 2) { done(); return; }
+            engine.promptModal({
+                title: 'C.C.：棄 2 張紫手牌場外回收自身', desc: '請選擇 2 張紫卡置入場外：', cards: purples, selectCount: 2, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length >= 2) {
+                        engine.usedNamedAbilityThisTurn.add('CC_cgh2039');
+                        sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area')));
+                        engine.moveCardToZone(cardEl, document.getElementById('my-hand-area'));
+                    }
+                    done();
+                }
+            });
+        },
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            engine.promptModal({
+                title: 'C.C.：翻 3 選 1 加入手牌', desc: '選擇 1 張加入手牌，其餘置於牌組底：', cards: top, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-hand-area')));
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    done();
+                }
+            });
+        }
+    };
+
+    // 42. EX02BT/CGH-2-042 ルルーシュ・ランペルージ
+    S['EX02BT/CGH-2-042'] = {
+        getUnblockableRules() { return { minBp: 4500 }; },
+        onPlay(engine, cardEl, done) {
+            const runChoices = (rem, used) => {
+                if (rem <= 0) { done(); return; }
+                const btns = [];
+                if (!used.has('bp')) btns.push({
+                    label: '① 對手前線 1 張 BP-3000', color: '#e67e22',
+                    onClick: () => {
+                        used.add('bp');
+                        pickOppFront(engine, cardEl, { title: 'ルルーシュ：BP-3000', desc: '選最多 1 張：', max: 1, min: 0 }, (sel) => {
+                            if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, -3000);
+                            runChoices(rem - 1, used);
+                        });
+                    }
+                });
+                if (!used.has('self')) btns.push({
+                    label: '② 此角色轉為アクティブ', color: '#4f9678',
+                    onClick: () => { used.add('self'); cardEl.classList.remove('rest'); broadcastMyState(); runChoices(rem - 1, used); }
+                });
+                if (!used.has('ap')) btns.push({
+                    label: '③ 活動 1 張 AP', color: '#3498db',
+                    onClick: () => { used.add('ap'); engine.activateMyApCards(1); runChoices(rem - 1, used); }
+                });
+                engine.promptModal({ title: `ルルーシュ［登場時］（剩餘選擇：${rem}）`, desc: '請選擇 1 項：', cards: [cardEl], customButtons: btns });
+            };
+            const ap2 = handCards().filter(c => (engine.getCardDef(c)?.apCost || 0) === 2);
+            if (ap2.length === 0) { runChoices(1, new Set()); return; }
+            engine.promptModal({
+                title: 'ルルーシュ：可棄 1 張 AP2 手牌改選 2 項', desc: '選最多 1 張 AP2 手牌置入場外：', cards: ap2, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) { engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); runChoices(2, new Set()); }
+                    else runChoices(1, new Set());
+                }
+            });
+        }
+    };
+
+    // 43. EX02BT/CGH-2-050 カノン・マルディーニ
+    S['EX02BT/CGH-2-050'] = {
+        canGenerateEnergyInFront(engine) {
+            return fieldTops(engine).some(c => matchesName(engine.getCardDef(c), 'シュナイゼル・エル・ブリタニア'));
+        }
+    };
+
+    // 44. EX02BT/CGH-2-051 シュナイゼル・エル・ブリタニア
+    S['EX02BT/CGH-2-051'] = {
+        onPlay(engine, cardEl, done) {
+            const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            const frontCnt = frontTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER').length;
+            if (others.length === 0 || frontCnt === 0) { done(); return; }
+            engine.promptModal({
+                title: `シュナイゼル：其他角色 BP+${frontCnt * 500}`, desc: '選最多 1 張：', cards: others, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, frontCnt * 500); done(); }
+            });
+        }
+    };
+
+    // 45. EX02BT/CGH-2-052 ナナリー・ヴィ・ブリタニア
+    S['EX02BT/CGH-2-052'] = {
+        getContinuousEnergyBoost(engine) { return energyTops(engine).length >= 4 ? 1 : 0; },
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'ナナリー：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+            });
+        }
+    };
+
+    // 46. EX02BT/CGH-2-055 枢木 スザク
+    S['EX02BT/CGH-2-055'] = {
+        onAttack(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            const cands = fieldTops(engine).filter(c => c !== cardEl && hasTrait(engine.getCardDef(c), 'ナイトオブラウンズ'));
+            if (rt.usedOncePerTurn || cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '枢木 スザク：賦予［ナイトオブラウンズ］[ダメージ(+1)]', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        rt.usedOncePerTurn = true;
+                        const trt = engine.getRuntime(sel[0]);
+                        trt.tempKeywords.DAMAGE_PLUS = (trt.tempKeywords.DAMAGE_PLUS || 0) + 1;
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 47. EX02BT/CGH-2-063 アーニャ・アールストレイム
+    S['EX02BT/CGH-2-063'] = {
+        getContinuousBpBonus(engine) { return (engine.isMyTurn && engine.countEventsInMyOutside() >= 2) ? 500 : 0; },
+        getContinuousImpact(engine) { return engine.countEventsInMyOutside() >= 4 ? 1 : 0; }
+    };
+
+    // 48 & 65. UA01BT/CGH-1-007 & UAPR/CGH-1-007 C.C.
+    const cgh007 = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            const usedAp2 = fieldTops(engine).some(c => engine.getRuntime(c)?.enteredThisTurn && (engine.getCardDef(c)?.apCost || 0) === 2)
+                || outsideCards().some(c => engine.usedEventNamesThisTurn.has(engine.getCardDef(c)?.name) && (engine.getCardDef(c)?.apCost || 0) === 2);
+            if (usedAp2) engine.drawCards(1);
+            done();
+        }
+    };
+    S['UA01BT/CGH-1-007'] = cgh007;
+    S['UAPR/CGH-1-007'] = cgh007;
+
+    // 49. UA01BT/CGH-1-013 藤堂 鏡志朗
+    S['UA01BT/CGH-1-013'] = {
+        canActivateMain(engine, cardEl) { return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            fieldTops(engine).forEach(c => { if (hasTrait(engine.getCardDef(c), '四聖剣')) engine.addSlotBp(c.parentElement, 500); });
+            done();
+        }
+    };
+
+    // 50 & 66. UA01BT/CGH-1-017 & UAPR/CGH-1-017 ルルーシュ・ランペルージ
+    const cgh017 = {
+        getUnblockableRules() { return { minBp: 3500 }; },
+        onPlay(engine, cardEl, done) { engine.requestOpponentDiscard(1); done(); },
+        onRetire(engine, cardEl, done) { engine.drawCards(2); done(); }
+    };
+    S['UA01BT/CGH-1-017'] = cgh017;
+    S['UAPR/CGH-1-017'] = cgh017;
+
+    // 51. UA01BT/CGH-1-023 紅蓮弐式
+    S['UA01BT/CGH-1-023'] = {
+        onPlay(engine, cardEl, done) {
+            if (fieldTops(engine).some(c => matchesName(engine.getCardDef(c), 'ルルーシュ・ランペルージ'))) {
+                const rt = engine.getRuntime(cardEl);
+                rt.tempKeywords.MUST_BLOCK = 1;
+                rt.tempKeywords.IMPACT = Math.max(rt.tempKeywords.IMPACT || 0, 1);
+                engine.updateEnergyHUD();
+            }
+            done();
+        }
+    };
+
+    // 52. UA01BT/CGH-1-024 月下（藤堂機）
+    S['UA01BT/CGH-1-024'] = {
+        canActivateMain(engine, cardEl) { return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            fieldTops(engine).forEach(c => { if (hasTrait(engine.getCardDef(c), '四聖剣')) engine.addSlotBp(c.parentElement, 500); });
+            done();
+        },
+        onAttack(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            const cands = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), '四聖剣'));
+            if (rt.cgh024AtkUsedTurn === engine.turnNumber || cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '月下（藤堂機）：活動［四聖剣］', desc: '選最多 1 張［四聖剣］轉為活動：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        rt.cgh024AtkUsedTurn = engine.turnNumber;
+                        sel[0].classList.remove('rest');
+                        broadcastMyState();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 53. UA01BT/CGH-1-025 月下（四聖剣機）
+    S['UA01BT/CGH-1-025'] = {
+        getUnblockableRules() { return { maxBp: 2000 }; },
+        getContinuousImpact(engine, cardEl) {
+            const cnt = fieldTops(engine).filter(c => {
+                if (c === cardEl) return false;
+                const d = engine.getCardDef(c);
+                return hasTrait(d, '四聖剣') || matchesName(d, '藤堂 鏡志朗') || matchesName(d, '月下（藤堂機）');
+            }).length;
+            return cnt >= 3 ? 1 : 0;
+        }
+    };
+
+    // 54. UA01BT/CGH-1-036 枢木 スザク
+    S['UA01BT/CGH-1-036'] = {
+        onAllyRetired(engine, cardEl, done, ctx) {
+            if (!matchesName(ctx?.retiredDef, 'ユーフェミア・リ・ブリタニア') || !cardEl.parentElement?.closest('#my-energy-line') || emptySlots('#my-front-line .slot').length === 0) { done(); return; }
+            engine.promptModal({
+                title: '枢木 スザク：〈ユーフェミア〉退場時移至前線', desc: '是否移至フロントL？', cards: [cardEl],
+                customButtons: [
+                    { label: '移至フロントL', color: '#4f9678', onClick: () => { moveCardStackToOtherLine(cardEl, true); done(); } },
+                    { label: '不移動', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 55. UA01BT/CGH-1-046 ユーフェミア・リ・ブリタニア
+    S['UA01BT/CGH-1-046'] = {
+        getAllyProtections(engine, selfEl, targetEl, targetDef) {
+            if (!selfEl.parentElement?.closest('#my-front-line')) return null;
+            if (targetDef && !matchesName(targetDef, 'ユーフェミア・リ・ブリタニア')) {
+                return { untargetableBy: ['EVENT_FROM_HAND'] };
+            }
+            return null;
+        }
+    };
+
+    // 56. UA01BT/CGH-1-053 アンドレアス・ダールトン
+    S['UA01BT/CGH-1-053'] = {
+        getContinuousBpBonus(engine, cardEl) {
+            if (!cardEl.parentElement?.closest('#my-front-line')) return 0;
+            const others = frontTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER').length;
+            return others * 500;
+        }
+    };
+
+    // 57. UA01BT/CGH-1-054 ギルバート・G・P・ギルフォード
+    S['UA01BT/CGH-1-054'] = {
+        getContinuousBpBonus(engine) {
+            if (!engine.isMyTurn) return 0;
+            const myF = frontTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER').length;
+            const oppF = engine.getSlotTopCards('#opp-front-line .slot').filter(c => engine.getCardDef(c)?.type === 'CHARACTER').length;
+            return myF >= oppF ? 1000 : 0;
+        }
+    };
+
+    // 58. UA01BT/CGH-1-061 特派ヘッドトレーラー
+    S['UA01BT/CGH-1-061'] = {
+        canActivateMain(engine, cardEl) { return !engine.getRuntime(cardEl).usedOncePerTurn && handCards().length > 0; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.promptModal({
+                title: '特派ヘッドトレーラー：棄 1 手牌發生能源 +[緑][緑]', desc: '選擇 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        const rt = engine.getRuntime(cardEl);
+                        rt.usedOncePerTurn = true;
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        rt.tempEnergyBoost = rt.tempEnergyBoost || [];
+                        rt.tempEnergyBoost.push({ color: 'GREEN', count: 2 });
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 59. UA01BT/CGH-1-064 オールハイルブリタニア
+    S['UA01BT/CGH-1-064'] = {
+        onEventPlay(engine, cardEl, done) {
+            fieldTops(engine).forEach(c => { if (hasTrait(engine.getCardDef(c), '神聖ブリタニア帝国')) engine.addSlotBp(c.parentElement, 1000); });
+            const finishDraw = () => {
+                if (fieldTops(engine).some(c => matchesName(engine.getCardDef(c), 'シャルル・ジ・ブリタニア'))) engine.drawCards(1);
+                done();
+            };
+            const fl = frontTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (fl.length === 0) { finishDraw(); return; }
+            engine.promptModal({
+                title: 'オールハイルブリタニア：前線 1 角色 [インパクト(+1)]', desc: '選擇 1 張前線角色：', cards: fl, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        const trt = engine.getRuntime(sel[0]);
+                        trt.tempKeywords.IMPACT_PLUS = (trt.tempKeywords.IMPACT_PLUS || 0) + 1;
+                        engine.updateEnergyHUD();
+                    }
+                    finishDraw();
+                }
+            });
+        }
+    };
+
+    // 60. UA01BT/CGH-1-066 機体の整備
+    S['UA01BT/CGH-1-066'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(5, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => {
+                const d = engine.getCardDef(c);
+                return d && (d.type === 'CHARACTER' || matchesName(d, '特派ヘッドトレーラー'));
+            });
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: '機体の整備：檢索角色或〈特派ヘッドトレーラー〉', desc: '選最多 1 張（若為［KMF］／［KGF］再活動 1 張 AP）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    let bonusAp = false;
+                    sel.forEach(c => {
+                        engine.recordDeckReveal(c);
+                        const d = engine.getCardDef(c);
+                        if (hasTrait(d, 'KMF') || hasTrait(d, 'KGF')) bonusAp = true;
+                        engine.moveCardToZone(c, document.getElementById('my-hand-area'));
+                    });
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (bonusAp) engine.activateMyApCards(1);
+                    done();
+                }
+            });
+        }
+    };
+
+    // 61 & 67. UA01BT/CGH-1-077 & UAPR/CGH-1-077 C.C.
+    const countPizzaOutside = (engine) => outsideCards().filter(c => hasTrait(engine.getCardDef(c), 'ピザ')).length;
+    const cgh077 = {
+        onPlay(engine, cardEl, done) {
+            if (countPizzaOutside(engine) >= 2) { cardEl.classList.remove('rest'); broadcastMyState(); }
+            done();
+        },
+        getContinuousImpact(engine) { return countPizzaOutside(engine) >= 4 ? 1 : 0; },
+        getContinuousBpBonus(engine) { return (engine.isMyTurn && countPizzaOutside(engine) >= 6) ? 1000 : 0; },
+        onAttack(engine, cardEl, done) {
+            const rt = engine.getRuntime(cardEl);
+            if (engine.isMyTurn && countPizzaOutside(engine) >= 6 && rt.attackCountThisTurn === 1) {
+                cardEl.classList.remove('rest');
+                broadcastMyState();
+            }
+            done();
+        }
+    };
+    S['UA01BT/CGH-1-077'] = cgh077;
+    S['UAPR/CGH-1-077'] = cgh077;
+
+    // 62. UA01BT/CGH-1-084 ナナリー・ランペルージ
+    S['UA01BT/CGH-1-084'] = {
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest'); },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            broadcastMyState();
+            const cands = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER' && engine.getEffectiveCardBp(c) <= 3000);
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'ナナリー：其他 BP3000↓ BP+1000 與 [インパクト(+1)]', desc: '選 1 張：', cards: cands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.addSlotBp(sel[0].parentElement, 1000);
+                        const trt = engine.getRuntime(sel[0]);
+                        trt.tempKeywords.IMPACT_PLUS = (trt.tempKeywords.IMPACT_PLUS || 0) + 1;
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 63. UA01BT/CGH-1-094 アッシュフォード学園
+    S['UA01BT/CGH-1-094'] = {
+        onPlay(engine, cardEl, done) { cardEl.classList.remove('rest'); broadcastMyState(); done(); },
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest'); },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            broadcastMyState();
+            const cands = fieldTops(engine).filter(c => engine.getRuntime(c)?.enteredThisTurn && engine.getEffectiveCardBp(c) <= 3000 && hasTrait(engine.getCardDef(c), 'アッシュフォード学園'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'アッシュフォード学園：活動本回合登場 BP3000↓ 學園角色', desc: '選擇 1 張：', cards: cands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) { sel[0].classList.remove('rest'); broadcastMyState(); } done(); }
+            });
+        }
+    };
+
+    // 64. UA01ST/CGH-1-108 トレーラー
+    S['UA01ST/CGH-1-108'] = {
+        onPlay(engine, cardEl, done) { cardEl.classList.remove('rest'); broadcastMyState(); done(); },
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest'); },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            broadcastMyState();
+            fieldTops(engine).forEach(c => { if (hasTrait(engine.getCardDef(c), '黒の騎士団')) engine.addSlotBp(c.parentElement, 500); });
+            done();
+        }
+    };
+
+    // 68. UAPR/CGH-P-002 紅月 カレン
+    S['UAPR/CGH-P-002'] = {
+        onPlay(engine, cardEl, done) {
+            const step2 = () => {
+                if (!fieldTops(engine).some(c => matchesName(engine.getCardDef(c), 'ルルーシュ・ランペルージ'))) { done(); return; }
+                engine.promptModal({
+                    title: '紅月 カレン：場上有〈ルルーシュ〉選擇 1 項', desc: '請選擇：', cards: [cardEl],
+                    customButtons: [
+                        { label: '① 此角色轉為アクティブ', color: '#4f9678', onClick: () => { cardEl.classList.remove('rest'); broadcastMyState(); done(); } },
+                        { label: '② 活動 1 張 AP', color: '#e67e22', onClick: () => { engine.activateMyApCards(1); done(); } }
+                    ]
+                });
+            };
+            pickOppFront(engine, cardEl, { title: '紅月 カレン：最多 2 張對手前線 BP-1000', desc: '選最多 2 張：', max: 2, min: 0 }, (sel) => {
+                sel.forEach(c => engine.addSlotBp(c.parentElement, -1000));
+                step2();
+            });
+        }
+    };
+
+    if (typeof window.registerCardScripts === 'function') window.registerCardScripts(S);
+    else window.UACardScripts = Object.assign(window.UACardScripts || {}, S);
+})();
+
+
+// ===== Phase 3B Batch 3: GIM (39) =====
+(function () {
+    const S = {};
+    const fieldTops = (e) => e.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot');
+    const frontTops = (e) => e.getSlotTopCards('#my-front-line .slot');
+    const energyTops = (e) => e.getSlotTopCards('#my-energy-line .slot');
+    const handCards = () => Array.from(document.querySelectorAll('#my-hand-area .card'));
+    const outsideCards = () => Array.from(document.querySelectorAll('#my-outside-area .card'));
+    const deckCards = () => Array.from(document.querySelectorAll('#my-deck-area .card'));
+    const emptySlots = (sel) => Array.from(document.querySelectorAll(sel)).filter(s => s.querySelectorAll('.card').length === 0);
+    const hasTrait = (d, t) => Array.isArray(d?.traits) && d.traits.some(x => String(x).includes(t));
+    const hasTrigger = (d) => !!(d?.compiledRules?.trigger || (d?.triggerText && d.triggerText !== '-'));
+    const matchesName = (d, target) => {
+        if (!d || !target) return false;
+        if ((d.name || '').includes(target)) return true;
+        const sc = window.UACardScripts?.[d.id];
+        if (Array.isArray(sc?.aliasNames) && sc.aliasNames.some(a => a.includes(target))) return true;
+        return !!(d.effectText && d.effectText.includes(`〈${target}〉としても扱う`));
+    };
+
+    function moveToDeckBottom(cardEl) {
+        const deck = document.getElementById('my-deck-area');
+        if (!deck || !cardEl) return;
+        const prev = cardEl.parentElement;
+        cardEl.classList.remove('rest');
+        cardEl.classList.add('is-flipped');
+        cardEl.style.position = 'absolute';
+        deck.insertBefore(cardEl, deck.firstChild);
+        if (prev) recalcStacking(prev);
+        recalcStacking(deck);
+        updateSlotCounts();
+        broadcastMyState();
+    }
+
+    function moveCardStackToOtherLine(cardEl, toFront) {
+        const src = cardEl?.parentElement;
+        if (!src) return false;
+        const dst = emptySlots(toFront ? '#my-front-line .slot' : '#my-energy-line .slot')[0];
+        if (!dst) return false;
+        Array.from(src.querySelectorAll('.card')).forEach(x => dst.appendChild(x));
+        recalcStacking(src);
+        recalcStacking(dst);
+        broadcastMyState();
+        return true;
+    }
+
+    function playOrRaidCard(engine, chosen, opts, done) {
+        const d = engine.getCardDef(chosen);
+        const raidBases = opts.allowRaid ? fieldTops(engine).filter(c => engine.canRaidOntoSlot(d, c.parentElement)) : [];
+        const freeSlots = emptySlots(opts.energyOnly ? '#my-energy-line .slot' : '#my-front-line .slot, #my-energy-line .slot');
+        const doNormal = () => {
+            if (freeSlots.length === 0) { done(false); return; }
+            const slot = freeSlots[0];
+            const prev = chosen.parentElement;
+            chosen.classList.remove('is-flipped');
+            if (opts.active) chosen.classList.remove('rest');
+            else chosen.classList.add('rest');
+            chosen.style.position = 'absolute';
+            slot.appendChild(chosen);
+            if (prev) recalcStacking(prev);
+            recalcStacking(slot);
+            const rt = engine.getRuntime(chosen);
+            rt.enteredThisTurn = true;
+            rt.enteredByEffect = true;
+            engine.recordCardEntered(chosen, d, prev?.id || '');
+            updateSlotCounts();
+            broadcastMyState();
+            engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true));
+        };
+        const doRaid = () => {
+            engine.promptModal({
+                title: `選擇【${d?.name}】的レイド元`, desc: '請選擇 1 張レイド元角色：',
+                cards: raidBases, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(false); return; }
+                    const baseCard = sel[0];
+                    const baseSlot = baseCard.parentElement;
+                    const prev = chosen.parentElement;
+                    chosen.classList.remove('is-flipped', 'rest');
+                    chosen.style.position = 'absolute';
+                    baseSlot.appendChild(chosen);
+                    if (prev) recalcStacking(prev);
+                    recalcStacking(baseSlot);
+                    const baseScr = engine.getCardScript(baseCard);
+                    if (!engine.isCardSilenced(baseCard) && baseScr && typeof baseScr.onRaided === 'function') {
+                        baseScr.onRaided(engine, baseCard, chosen);
+                    }
+                    const rt = engine.getRuntime(chosen);
+                    rt.isRaided = true;
+                    rt.enteredThisTurn = true;
+                    rt.enteredByEffect = true;
+                    engine.recordCardEntered(chosen, d, prev?.id || '');
+                    const finishRaid = () => {
+                        updateSlotCounts();
+                        broadcastMyState();
+                        engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true));
+                    };
+                    if (baseSlot.closest('#my-energy-line') && emptySlots('#my-front-line .slot').length > 0) {
+                        engine.promptModal({
+                            title: 'レイド移動至前線', desc: '是否移動至フロントL？', cards: [chosen],
+                            customButtons: [
+                                { label: '移動至フロントL', color: '#4f9678', onClick: () => { moveCardStackToOtherLine(chosen, true); finishRaid(); } },
+                                { label: '留在能源L', color: '#7f8c8d', onClick: finishRaid }
+                            ]
+                        });
+                    } else {
+                        finishRaid();
+                    }
+                }
+            });
+        };
+        if (raidBases.length > 0 && freeSlots.length > 0 && !opts.raidOnly) {
+            engine.promptModal({
+                title: `選擇【${d?.name}】登場方式`, desc: '以レイド登場，或一般登場？', cards: [chosen],
+                customButtons: [
+                    { label: '以レイド登場', color: '#e67e22', onClick: doRaid },
+                    { label: opts.active ? '一般登場（アクティブ）' : '一般登場（レスト）', color: '#4f9678', onClick: doNormal }
+                ]
+            });
+        } else if (raidBases.length > 0 && (opts.raidOnly || freeSlots.length === 0)) {
+            doRaid();
+        } else if (!opts.raidOnly) {
+            doNormal();
+        } else {
+            done(false);
+        }
+    }
+
+    function countFirstYearNames(engine) {
+        const names = new Set();
+        fieldTops(engine).forEach(c => {
+            const d = engine.getCardDef(c);
+            if (d && hasTrait(d, '1年生') && d.name) names.add(d.name);
+        });
+        return names.size;
+    }
+
+    function makeOtherLinePlayMove(triggerName) {
+        return {
+            onAllyPlay(engine, cardEl, done, ctx) {
+                const rt = engine.getRuntime(cardEl);
+                const played = ctx?.playedCardEl;
+                if (rt.usedOncePerTurn || !played || played === cardEl || !matchesName(ctx?.playedDef, triggerName)) { done(); return; }
+                const myFront = !!cardEl.parentElement?.closest('#my-front-line');
+                const playedFront = !!played.parentElement?.closest('#my-front-line');
+                if (myFront === playedFront) { done(); return; }
+                const targetSel = myFront ? '#my-energy-line .slot' : '#my-front-line .slot';
+                if (emptySlots(targetSel).length === 0) { done(); return; }
+                engine.promptModal({
+                    title: `${engine.getCardDef(cardEl)?.name}：移至另一條線`, desc: `〈${triggerName}〉於另一條線登場，是否移動此角色？`, cards: [cardEl],
+                    customButtons: [
+                        { label: '移至另一條線', color: '#4f9678', onClick: () => { rt.usedOncePerTurn = true; moveCardStackToOtherLine(cardEl, !myFront); done(); } },
+                        { label: '不移動', color: '#7f8c8d', onClick: done }
+                    ]
+                });
+            }
+        };
+    }
+
+    // 1 & 32. EX13BT/GIM-2-002 & UAPB/GIM-2-002 葛城 リーリヤ
+    const gim2002 = makeOtherLinePlayMove('紫雲 清夏');
+    S['EX13BT/GIM-2-002'] = gim2002;
+    S['UAPB/GIM-2-002'] = gim2002;
+
+    // 2. EX13BT/GIM-2-003 葛城 リーリヤ
+    S['EX13BT/GIM-2-003'] = {
+        getContinuousBpBonus(engine) {
+            if (!engine.isMyTurn) return 0;
+            const ok = countFirstYearNames(engine) >= 4 || fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '紫雲 清夏'));
+            return ok ? 1000 : 0;
+        },
+        onLeaveField(engine) {
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'YELLOW' && matchesName(d, '葛城 リーリヤ') && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+            });
+            if (cands.length === 0 || emptySlots('#my-front-line .slot, #my-energy-line .slot').length === 0) return;
+            engine.promptModal({
+                title: '葛城 リーリヤ：離場時登場黃〈葛城 リーリヤ〉', desc: '選最多 1 張 3 費↓ AP1 黃〈葛城 リーリヤ〉レスト登場：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, () => {}); }
+            });
+        }
+    };
+
+    // 3, 33, 38. EX13BT/GIM-2-009, UAPB/GIM-2-009, UAPR/GIM-2-009 雨夜 燕
+    const gim2009 = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(2, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const thirdYears = top.filter(c => hasTrait(engine.getCardDef(c), '3年生'));
+            if (thirdYears.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '雨夜 燕：翻 2 選最多 1 張［3年生］置入場外', desc: '選最多 1 張置入場外，其餘留牌組頂：',
+                cards: thirdYears, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-outside-area')); done(); }
+            });
+        }
+    };
+    S['EX13BT/GIM-2-009'] = gim2009;
+    S['UAPB/GIM-2-009'] = gim2009;
+    S['UAPR/GIM-2-009'] = gim2009;
+
+    // 4. EX13BT/GIM-2-015 有村 麻央
+    S['EX13BT/GIM-2-015'] = {
+        canActivateMain(engine, cardEl) {
+            return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn && deckCards().length > 0;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            const top = deckCards().slice(-1)[0];
+            if (!top) { done(); return; }
+            const td = engine.getCardDef(top);
+            if (!hasTrigger(td)) {
+                engine.promptModal({
+                    title: '有村 麻央：牌組頂無 Trigger', desc: `【${td?.name}】無 Trigger，要置入場外或留牌組頂？`, cards: [top],
+                    customButtons: [
+                        { label: '置入場外', color: '#e67e22', onClick: () => { engine.moveCardToZone(top, document.getElementById('my-outside-area')); done(); } },
+                        { label: '留在牌組頂', color: '#4f9678', onClick: done }
+                    ]
+                });
+            } else {
+                showSysMsg(`【有村 麻央】查看牌組頂端：【${td?.name}】（有 Trigger，放回牌組頂）。`);
+                done();
+            }
+        }
+    };
+
+    // 5. EX13BT/GIM-2-018 姫崎 莉波
+    S['EX13BT/GIM-2-018'] = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(2, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            engine.promptModal({
+                title: '姫崎 莉波：翻 2 選任意張置入場外', desc: '勾選要置入場外的卡（其餘留牌組頂）：',
+                cards: top, selectCount: n, upTo: true,
+                onConfirm: (sel) => { sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area'))); done(); }
+            });
+        }
+    };
+
+    // 6 & 34. EX13BT/GIM-2-023 & UAPB/GIM-2-023 花海 佑芽
+    const gim2023 = makeOtherLinePlayMove('花海 咲季');
+    S['EX13BT/GIM-2-023'] = gim2023;
+    S['UAPB/GIM-2-023'] = gim2023;
+
+    // 7. EX13BT/GIM-2-024 花海 佑芽
+    const gim2024Cond = (engine) => countFirstYearNames(engine) >= 4 || fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '花海 咲季'));
+    S['EX13BT/GIM-2-024'] = {
+        getProtections(engine) { return gim2024Cond(engine) ? { immuneBounce: true } : {}; },
+        onBattleWin(engine, cardEl, done) {
+            if (!gim2024Cond(engine)) { done(); return; }
+            engine.promptModal({
+                title: '花海 佑芽：戰鬥勝利可抽 1 張', desc: '是否抽 1 張？', cards: [cardEl],
+                customButtons: [
+                    { label: '抽 1 張', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                    { label: '不抽', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 8 & 35. EX13BT/GIM-2-025 & UAPB/GIM-2-025 月村 手毬
+    const gim2025 = {
+        onAttackPhaseEnd(engine, cardEl, done) {
+            const myFront = !!cardEl.parentElement?.closest('#my-front-line');
+            const sameLine = myFront ? frontTops(engine) : energyTops(engine);
+            const hasPartner = sameLine.some(c => c !== cardEl && (matchesName(engine.getCardDef(c), '秦谷 美鈴') || matchesName(engine.getCardDef(c), '葛城 リーリヤ')));
+            const targetSel = myFront ? '#my-energy-line .slot' : '#my-front-line .slot';
+            if (!hasPartner || emptySlots(targetSel).length === 0) { done(); return; }
+            engine.promptModal({
+                title: '月村 手毬：攻擊階段結束移至另一條線', desc: '是否移至另一條線？', cards: [cardEl],
+                customButtons: [
+                    { label: '移動', color: '#4f9678', onClick: () => { moveCardStackToOtherLine(cardEl, !myFront); done(); } },
+                    { label: '不移動', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+    S['EX13BT/GIM-2-025'] = gim2025;
+    S['UAPB/GIM-2-025'] = gim2025;
+
+    // 9. EX13BT/GIM-2-033 十王 星南
+    S['EX13BT/GIM-2-033'] = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            engine.promptModal({
+                title: '十王 星南：翻 3 選最多 1 張加入手牌', desc: '選最多 1 張（若帶 Trigger 須棄 1 手牌，其餘留牌組頂）：',
+                cards: top, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    const c = sel[0];
+                    const trig = hasTrigger(engine.getCardDef(c));
+                    engine.recordDeckReveal(c);
+                    engine.moveCardToZone(c, document.getElementById('my-hand-area'));
+                    if (trig && handCards().length > 0) {
+                        engine.promptModal({
+                            title: '十王 星南：加入 Trigger 卡須捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                            onConfirm: (dsel) => { if (dsel.length > 0) engine.moveCardToZone(dsel[0], document.getElementById('my-outside-area')); done(); }
+                        });
+                    } else {
+                        done();
+                    }
+                }
+            });
+        }
+    };
+
+    // 10. EX13BT/GIM-2-048 十王 星南
+    S['EX13BT/GIM-2-048'] = {
+        canActivateMain(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            if (!rt.enteredThisTurn || rt.usedOncePerTurn) return false;
+            const tops = fieldTops(engine);
+            return tops.some(c => matchesName(engine.getCardDef(c), '花海 佑芽')) && tops.some(c => matchesName(engine.getCardDef(c), '秦谷 美鈴'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const cands = fieldTops(engine).filter(c => {
+                const d = engine.getCardDef(c);
+                return d && (matchesName(d, '花海 佑芽') || matchesName(d, '秦谷 美鈴')) && (d.effectText || '').includes('[起動メイン]');
+            });
+            if (cands.length === 0) { done(); return; }
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            engine.promptModal({
+                title: '十王 星南：活動具［起動メイン］之〈佑芽〉／〈美鈴〉', desc: '選 1 張轉為活動：', cards: cands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) { sel[0].classList.remove('rest'); broadcastMyState(); } done(); }
+            });
+        }
+    };
+
+    // 11. EX13BT/GIM-2-051 花海 佑芽
+    S['EX13BT/GIM-2-051'] = {
+        onPlay(engine, cardEl, done) {
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '花海 佑芽：可棄 1 手牌二選一', desc: '選最多 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                    engine.promptModal({
+                        title: '花海 佑芽：請選擇 1 項效果', desc: '選擇：', cards: [cardEl],
+                        customButtons: [
+                            {
+                                label: '① 原 BP2500↓ 其他角色 BP+1500', color: '#4f9678',
+                                onClick: () => {
+                                    const cs = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER' && (engine.getCardDef(c)?.bp || 0) <= 2500);
+                                    if (cs.length === 0) { done(); return; }
+                                    engine.promptModal({ title: 'BP+1500', desc: '選最多 1 張：', cards: cs, selectCount: 1, upTo: true, onConfirm: (bsel) => { if (bsel.length > 0) engine.addSlotBp(bsel[0].parentElement, 1500); done(); } });
+                                }
+                            },
+                            {
+                                label: '② 回收場外非 Special／Final 事件卡 1 張', color: '#e67e22',
+                                onClick: () => {
+                                    const evs = outsideCards().filter(c => {
+                                        const d = engine.getCardDef(c);
+                                        const tt = d?.compiledRules?.trigger?.type || '';
+                                        const txt = d?.triggerText || '';
+                                        return d && d.type === 'EVENT' && tt !== 'SPECIAL' && tt !== 'FINAL' && !txt.includes('[スペシャル]') && !txt.includes('[ファイナル]');
+                                    });
+                                    if (evs.length === 0) { done(); return; }
+                                    engine.promptModal({ title: '回收事件卡', desc: '選最多 1 張：', cards: evs, selectCount: 1, upTo: true, onConfirm: (esel) => { if (esel.length > 0) engine.moveCardToZone(esel[0], document.getElementById('my-hand-area')); done(); } });
+                                }
+                            }
+                        ]
+                    });
+                }
+            });
+        }
+    };
+
+    // 12. EX13BT/GIM-2-054 キラキラして綺麗～っ！
+    function makeLook6ThreeNames(n1, n2, n3, title) {
+        return {
+            onEventPlay(engine, cardEl, done) {
+                const dc = deckCards();
+                const n = Math.min(6, dc.length);
+                if (n === 0) { done(); return; }
+                const top = dc.slice(dc.length - n).reverse();
+                const picked = new Set();
+                const pickName = (name, next) => {
+                    const cands = top.filter(c => !picked.has(c) && matchesName(engine.getCardDef(c), name));
+                    if (cands.length === 0) { next(); return; }
+                    engine.promptModal({
+                        title: `${title}：選〈${name}〉`, desc: `選最多 1 張〈${name}〉加入手牌：`, cards: cands, selectCount: 1, upTo: true,
+                        onConfirm: (sel) => {
+                            if (sel.length > 0) { picked.add(sel[0]); engine.recordDeckReveal(sel[0]); engine.moveCardToZone(sel[0], document.getElementById('my-hand-area')); }
+                            next();
+                        }
+                    });
+                };
+                pickName(n1, () => pickName(n2, () => pickName(n3, () => {
+                    top.filter(c => !picked.has(c)).forEach(c => moveToDeckBottom(c));
+                    done();
+                })));
+            }
+        };
+    }
+    S['EX13BT/GIM-2-054'] = makeLook6ThreeNames('花海 佑芽', '秦谷 美鈴', '十王 星南', 'キラキラして綺麗～っ！');
+
+    // 13. EX13BT/GIM-2-055 夏を楽しみましょう！
+    S['EX13BT/GIM-2-055'] = {
+        onEventPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER' && (engine.getCardDef(c)?.bp || 0) <= 2500);
+            const finish = () => { engine.activateMyApCards(1); done(); };
+            if (cs.length === 0) { finish(); return; }
+            engine.promptModal({
+                title: '夏を楽しみましょう！', desc: '選最多 1 張原 BP2500↓ 角色 BP+1500（並活動 1 張 AP）：', cards: cs, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1500); finish(); }
+            });
+        }
+    };
+
+    // 14. EX13BT/GIM-2-062 月村 手毬
+    const hasSakiAndKotone = (engine) => fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '花海 咲季')) && fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '藤田 ことね'));
+    S['EX13BT/GIM-2-062'] = {
+        getContinuousBpBonus(engine) { return (engine.isMyTurn && hasSakiAndKotone(engine)) ? 1000 : 0; },
+        onBattleWin(engine, cardEl, done) {
+            if (!engine.isMyTurn || !hasSakiAndKotone(engine)) { done(); return; }
+            engine.promptModal({
+                title: '月村 手毬：戰鬥勝利可抽 1 張', desc: '是否抽 1 張？', cards: [cardEl],
+                customButtons: [
+                    { label: '抽 1 張', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                    { label: '不抽', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 15. EX13BT/GIM-2-065 藤田 ことね
+    S['EX13BT/GIM-2-065'] = {
+        onAllyUnblockedAttack(engine, cardEl, done, ctx) {
+            const rt = engine.getRuntime(cardEl);
+            if (!cardEl.parentElement?.closest('#my-front-line') || rt.gim065UnbTurn === engine.turnNumber) { done(); return; }
+            if (ctx?.attackerCardEl && matchesName(engine.getCardDef(ctx.attackerCardEl), '月村 手毬')) {
+                rt.gim065UnbTurn = engine.turnNumber;
+                engine.addSlotBp(cardEl.parentElement, 1000);
+            }
+            done();
+        },
+        onAllyBattleWin(engine, cardEl, done, ctx) {
+            const rt = engine.getRuntime(cardEl);
+            if (!cardEl.parentElement?.closest('#my-front-line') || rt.gim065WinTurn === engine.turnNumber) { done(); return; }
+            if (ctx?.attackerCardEl && matchesName(engine.getCardDef(ctx.attackerCardEl), '花海 咲季')) {
+                rt.gim065WinTurn = engine.turnNumber;
+                engine.promptModal({
+                    title: '藤田 ことね：〈花海 咲季〉戰勝可抽 1 張', desc: '是否抽 1 張？', cards: [cardEl],
+                    customButtons: [
+                        { label: '抽 1 張', color: '#4f9678', onClick: () => { engine.drawCards(1); done(); } },
+                        { label: '不抽', color: '#7f8c8d', onClick: done }
+                    ]
+                });
+            } else {
+                done();
+            }
+        }
+    };
+
+    // 16. UA27BT/GIM-1-002 葛城 リーリヤ
+    S['UA27BT/GIM-1-002'] = {
+        onBlock(engine, cardEl, atkInfo, done) {
+            engine.addSlotBp(cardEl.parentElement, atkInfo?.attackerIsRaided ? 1000 : -1000);
+            done();
+        }
+    };
+
+    // 17. UA27BT/GIM-1-009 篠澤 広
+    S['UA27BT/GIM-1-009'] = {
+        onPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER' && (engine.getCardDef(c)?.bp || 0) <= 2500);
+            if (cs.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '篠澤 広：原 BP2500↓ 其他角色 BP+1500', desc: '選最多 1 張：', cards: cs, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1500); done(); }
+            });
+        }
+    };
+
+    // 18. UA27BT/GIM-1-010 篠澤 広
+    S['UA27BT/GIM-1-010'] = {
+        onPlay(engine, cardEl, done) {
+            if (!engine.usedNamedAbilityThisTurn.has('篠澤広_gim1010')) {
+                engine.usedNamedAbilityThisTurn.add('篠澤広_gim1010');
+                engine.pendingApDiscounts.push({
+                    amount: 1,
+                    desc: '〈篠澤 広〉：下次手牌 BP2500↓ 角色 AP-1',
+                    matchFn: (d) => d?.type === 'CHARACTER' && (d.bp || 0) <= 2500
+                });
+            }
+            done();
+        }
+    };
+
+    // 19. UA27BT/GIM-1-016 姫崎 莉波
+    function gimPlayBlueFromOutside(engine, title, upTo, done) {
+        const cands = outsideCards().filter(c => {
+            const d = engine.getCardDef(c);
+            return d && d.color === 'BLUE' && d.type === 'CHARACTER' && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+        });
+        if (cands.length === 0) { done(); return; }
+        engine.promptModal({
+            title, desc: '選 1 張場外 3 費↓ AP1 藍角色登場或レイド：', cards: cands, selectCount: 1, upTo,
+            onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { allowRaid: true, active: false }, () => done()); else done(); }
+        });
+    }
+    S['UA27BT/GIM-1-016'] = {
+        onPlay(engine, cardEl, done) { gimPlayBlueFromOutside(engine, '姫崎 莉波：場外登場藍角色', true, done); }
+    };
+
+    // 20. UA27BT/GIM-1-035 お疲れ様、千奈ちゃん。
+    S['UA27BT/GIM-1-035'] = {
+        onEventPlay(engine, cardEl, done) { gimPlayBlueFromOutside(engine, 'お疲れ様、千奈ちゃん。', false, done); }
+    };
+
+    // 21. UA27BT/GIM-1-037 ぐぬぬぬぬ…………！
+    S['UA27BT/GIM-1-037'] = {
+        onEventPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0) { done(); return; }
+            engine.promptModal({
+                title: 'ぐぬぬぬぬ…………！', desc: '選 1 張角色 BP+2500（〈花海 佑芽〉再得 [ダメージ(+1)]）：', cards: cs, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.addSlotBp(sel[0].parentElement, 2500);
+                        if (matchesName(engine.getCardDef(sel[0]), '花海 佑芽')) {
+                            const trt = engine.getRuntime(sel[0]);
+                            trt.tempKeywords.DAMAGE_PLUS = (trt.tempKeywords.DAMAGE_PLUS || 0) + 1;
+                            engine.updateEnergyHUD();
+                        }
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 22 & 36. UA27BT/GIM-1-054 & UAPR/GIM-1-054 篠澤 広
+    const gim1054 = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            engine.promptModal({
+                title: '篠澤 広：翻 3 選 1 放頂其餘放底', desc: '請選擇 1 張置於牌組上方（其餘置於牌組下方）：',
+                cards: top, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    const keep = sel[0];
+                    top.filter(c => c !== keep).forEach(c => moveToDeckBottom(c));
+                    done();
+                }
+            });
+        }
+    };
+    S['UA27BT/GIM-1-054'] = gim1054;
+    S['UAPR/GIM-1-054'] = gim1054;
+
+    // 23. UA27BT/GIM-1-061 月村 手毬
+    S['UA27BT/GIM-1-061'] = {
+        getContinuousBpBonus(engine) { return hasSakiAndKotone(engine) ? 1000 : 0; }
+    };
+
+    // 24. UA27BT/GIM-1-062 月村 手毬
+    S['UA27BT/GIM-1-062'] = {
+        getApDiscount(engine) { return hasSakiAndKotone(engine) ? 1 : 0; }
+    };
+
+    // 25. UA27BT/GIM-1-067 花海 咲季
+    S['UA27BT/GIM-1-067'] = {
+        onPlay(engine, cardEl, done) {
+            const hasPair = fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '月村 手毬')) && fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '藤田 ことね'));
+            if (hasPair) engine.drawCards(1);
+            done();
+        }
+    };
+
+    // 26 & 37. UA27BT/GIM-1-068 & UAPR/GIM-1-068 花海 咲季
+    const gim1068 = {
+        getUnblockableRules() { return { minBp: 4000 }; },
+        onPlay(engine, cardEl, done) {
+            if (!engine.usedNamedAbilityThisTurn.has('花海咲季_gim1068')) {
+                const fl = frontTops(engine);
+                if (fl.some(c => matchesName(engine.getCardDef(c), '月村 手毬')) && fl.some(c => matchesName(engine.getCardDef(c), '藤田 ことね'))) {
+                    engine.usedNamedAbilityThisTurn.add('花海咲季_gim1068');
+                    cardEl.classList.remove('rest');
+                    broadcastMyState();
+                }
+            }
+            done();
+        }
+    };
+    S['UA27BT/GIM-1-068'] = gim1068;
+    S['UAPR/GIM-1-068'] = gim1068;
+
+    // 27. UA27BT/GIM-1-071 藤田 ことね
+    S['UA27BT/GIM-1-071'] = {
+        onPlay(engine, cardEl, done) {
+            const tops = fieldTops(engine);
+            if (cardEl.parentElement?.closest('#my-energy-line') && tops.some(c => matchesName(engine.getCardDef(c), '花海 咲季')) && tops.some(c => matchesName(engine.getCardDef(c), '月村 手毬'))) {
+                cardEl.classList.remove('rest');
+                broadcastMyState();
+            }
+            done();
+        },
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest'); },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            broadcastMyState();
+            const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            if (others.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '藤田 ことね：其他角色 BP+1000', desc: '選擇 1 張其他角色：', cards: others, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); done(); }
+            });
+        }
+    };
+
+    // 28. UA27BT/GIM-1-072 藤田 ことね
+    S['UA27BT/GIM-1-072'] = {
+        onPlay(engine, cardEl, done) {
+            const checkDraw = () => {
+                const tops = fieldTops(engine);
+                if (tops.some(c => matchesName(engine.getCardDef(c), '花海 咲季')) && tops.some(c => matchesName(engine.getCardDef(c), '月村 手毬'))) engine.drawCards(1);
+                done();
+            };
+            const cands = handCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'RED' && (matchesName(d, '花海 咲季') || matchesName(d, '月村 手毬')) && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+            });
+            if (cands.length === 0) { checkDraw(); return; }
+            engine.promptModal({
+                title: '藤田 ことね：登場紅〈咲季〉／〈手毬〉', desc: '選最多 1 張 3 費↓ AP1 レスト登場：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playOrRaidCard(engine, sel[0], { active: false }, checkDraw); else checkDraw(); }
+            });
+        }
+    };
+
+    // 29. UA27BT/GIM-1-074 あなたにも作ってあげる！
+    S['UA27BT/GIM-1-074'] = makeLook6ThreeNames('花海 咲季', '月村 手毬', '藤田 ことね', 'あなたにも作ってあげる！');
+
+    // 30. UA27BT/GIM-1-078 第2回教室パーティー！
+    S['UA27BT/GIM-1-078'] = {
+        onEventPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            engine.promptModal({
+                title: '第2回教室パーティー！', desc: '從牌組頂 3 張選 2 張加入手牌，其餘置於牌組底：',
+                cards: top, selectCount: Math.min(2, top.length), upTo: false,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-hand-area')));
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    done();
+                }
+            });
+        }
+    };
+
+    // 31. UA27BT/GIM-1-080 まるで王子様みたいな
+    S['UA27BT/GIM-1-080'] = {
+        onEventPlay(engine, cardEl, done) {
+            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+            if (cs.length === 0) { done(); return; }
+            const tops = fieldTops(engine);
+            const persist = tops.some(c => matchesName(engine.getCardDef(c), '葛城 リーリヤ')) && tops.some(c => matchesName(engine.getCardDef(c), '紫雲 清夏'));
+            engine.promptModal({
+                title: 'まるで王子様みたいな', desc: persist ? '選 1 張角色 BP+2000（持續至下次我方回合開始）：' : '選 1 張角色本回合 BP+2000：',
+                cards: cs, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.addSlotBp(sel[0].parentElement, 2000);
+                        if (persist) {
+                            const trt = engine.getRuntime(sel[0]);
+                            trt.persistentBp = (trt.persistentBp || 0) + 2000;
+                            engine.updateEnergyHUD();
+                        }
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 39. UAPR/GIM-2-031 藤田 ことね
+    S['UAPR/GIM-2-031'] = {
+        onAttackEnd(engine, cardEl, done) {
+            if (!cardEl.parentElement?.closest('#my-front-line, #my-energy-line')) { done(); return; }
+            engine.promptModal({
+                title: '藤田 ことね：攻擊結束置於牌組底', desc: '是否將此角色置於牌組底以抽 1 並移動能源L［1年生］至前線 BP+2000？', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '置於牌組底並發動', color: '#4f9678',
+                        onClick: () => {
+                            moveToDeckBottom(cardEl);
+                            engine.drawCards(1);
+                            const cands = energyTops(engine).filter(c => !matchesName(engine.getCardDef(c), '藤田 ことね') && hasTrait(engine.getCardDef(c), '1年生'));
+                            if (cands.length === 0 || emptySlots('#my-front-line .slot').length === 0) { done(); return; }
+                            engine.promptModal({
+                                title: '選擇能源L［1年生］移至前線 BP+2000', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                                onConfirm: (sel) => {
+                                    if (sel.length > 0 && moveCardStackToOtherLine(sel[0], true)) {
+                                        engine.addSlotBp(sel[0].parentElement, 2000);
+                                    }
+                                    done();
+                                }
+                            });
+                        }
+                    },
+                    { label: '不發動', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    if (typeof window.registerCardScripts === 'function') window.registerCardScripts(S);
+    else window.UACardScripts = Object.assign(window.UACardScripts || {}, S);
+})();
+
+
+// ===== Phase 3B Batch 4: JJK (40) =====
+(function () {
+    const S = {};
+    const fieldTops = (e) => e.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot');
+    const frontTops = (e) => e.getSlotTopCards('#my-front-line .slot');
+    const energyTops = (e) => e.getSlotTopCards('#my-energy-line .slot');
+    const handCards = () => Array.from(document.querySelectorAll('#my-hand-area .card'));
+    const outsideCards = () => Array.from(document.querySelectorAll('#my-outside-area .card'));
+    const deckCards = () => Array.from(document.querySelectorAll('#my-deck-area .card'));
+    const emptySlots = (sel) => Array.from(document.querySelectorAll(sel)).filter(s => s.querySelectorAll('.card').length === 0);
+    const hasTrait = (d, t) => Array.isArray(d?.traits) && d.traits.some(x => String(x).includes(t));
+    const matchesName = (d, target) => {
+        if (!d || !target) return false;
+        if ((d.name || '').includes(target)) return true;
+        const sc = window.UACardScripts?.[d.id];
+        if (Array.isArray(sc?.aliasNames) && sc.aliasNames.some(a => a.includes(target))) return true;
+        return !!(d.effectText && d.effectText.includes(`〈${target}〉としても扱う`));
+    };
+    const isRaidCard = (d) => !!(d?.compiledRules?.raidCondition || (d?.effectText && d.effectText.includes('[レイド]')));
+
+    function moveToDeckBottom(cardEl) {
+        const deck = document.getElementById('my-deck-area');
+        if (!deck || !cardEl) return;
+        const prev = cardEl.parentElement;
+        cardEl.classList.remove('rest');
+        cardEl.classList.add('is-flipped');
+        cardEl.style.position = 'absolute';
+        deck.insertBefore(cardEl, deck.firstChild);
+        if (prev) recalcStacking(prev);
+        recalcStacking(deck);
+        updateSlotCounts();
+        broadcastMyState();
+    }
+
+    function moveCardStackToOtherLine(cardEl, toFront) {
+        const src = cardEl?.parentElement;
+        if (!src) return false;
+        const dst = emptySlots(toFront ? '#my-front-line .slot' : '#my-energy-line .slot')[0];
+        if (!dst) return false;
+        Array.from(src.querySelectorAll('.card')).forEach(x => dst.appendChild(x));
+        recalcStacking(src);
+        recalcStacking(dst);
+        broadcastMyState();
+        return true;
+    }
+
+    function swapTwoCards(cardA, cardB) {
+        const slotA = cardA?.parentElement;
+        const slotB = cardB?.parentElement;
+        if (!slotA || !slotB || slotA === slotB) return;
+        const listA = Array.from(slotA.querySelectorAll('.card'));
+        const listB = Array.from(slotB.querySelectorAll('.card'));
+        listA.forEach(x => slotB.appendChild(x));
+        listB.forEach(x => slotA.appendChild(x));
+        recalcStacking(slotA);
+        recalcStacking(slotB);
+        broadcastMyState();
+    }
+
+    function playCardNormal(engine, chosen, opts, done) {
+        const freeSlots = emptySlots(opts.energyOnly ? '#my-energy-line .slot' : '#my-front-line .slot, #my-energy-line .slot');
+        if (freeSlots.length === 0) { done(false); return; }
+        const slot = freeSlots[0];
+        const prev = chosen.parentElement;
+        const d = engine.getCardDef(chosen);
+        chosen.classList.remove('is-flipped');
+        if (opts.active) chosen.classList.remove('rest');
+        else chosen.classList.add('rest');
+        chosen.style.position = 'absolute';
+        slot.appendChild(chosen);
+        if (prev) recalcStacking(prev);
+        recalcStacking(slot);
+        const rt = engine.getRuntime(chosen);
+        rt.enteredThisTurn = true;
+        rt.enteredByEffect = true;
+        engine.recordCardEntered(chosen, d, prev?.id || '');
+        updateSlotCounts();
+        broadcastMyState();
+        if (opts.skipOnPlay) { done(true); return; }
+        engine.triggerCardAbilities(chosen, 'ON_PLAY', () => done(true));
+    }
+
+    function pickOppField(engine, srcEl, selQuery, opts, cb) {
+        const list = engine.getSlotTopCards(selQuery).filter(c => {
+            if (engine.isOppCardUntargetable(c, srcEl)) return false;
+            const d = engine.getCardDef(c);
+            if (d?.type !== 'CHARACTER') return false;
+            if (opts.minBp != null && engine.getEffectiveCardBp(c) < opts.minBp) return false;
+            if (opts.filter && !opts.filter(c, d)) return false;
+            return true;
+        });
+        if (list.length === 0) { cb([]); return; }
+        engine.promptModal({
+            title: opts.title, desc: opts.desc, cards: list,
+            selectCount: opts.max || 1, upTo: (opts.min || 0) === 0,
+            onConfirm: (sel) => cb(sel)
+        });
+    }
+
+    // 1. EX04BT/JJK-3-001 天内 理子
+    function rikoAutoMove(engine, cardEl, done) {
+        if (!cardEl.parentElement?.closest('#my-energy-line')) { done(); return; }
+        const fl = frontTops(engine);
+        const hasGojoOrGeto = fl.some(c => matchesName(engine.getCardDef(c), '五条 悟') || matchesName(engine.getCardDef(c), '夏油 傑'));
+        if (!hasGojoOrGeto && emptySlots('#my-front-line .slot').length > 0) {
+            moveCardStackToOtherLine(cardEl, true);
+        }
+        done();
+    }
+    S['EX04BT/JJK-3-001'] = {
+        onAttackPhaseEnd: rikoAutoMove,
+        onOppAttackPhaseEnd: rikoAutoMove,
+        canActivateMain(engine, cardEl) {
+            return !!cardEl.parentElement?.closest('#my-energy-line') && !cardEl.classList.contains('rest') && !engine.getRuntime(cardEl).usedOncePerTurn && handCards().length > 0;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.promptModal({
+                title: '天内 理子：棄 1 手牌活動 5 費↓〈五条〉／〈夏油〉', desc: '選擇 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    cardEl.classList.add('rest');
+                    engine.getRuntime(cardEl).usedOncePerTurn = true;
+                    engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                    const cands = fieldTops(engine).filter(c => {
+                        const d = engine.getCardDef(c);
+                        return d && (matchesName(d, '五条 悟') || matchesName(d, '夏油 傑')) && (d.requiredEnergy?.count || 0) <= 5;
+                    });
+                    if (cands.length === 0) { broadcastMyState(); done(); return; }
+                    engine.promptModal({
+                        title: '選擇活動對象', desc: '選 1 張〈五条 悟〉／〈夏油 傑〉轉為活動：', cards: cands, selectCount: 1, upTo: false,
+                        onConfirm: (tsel) => { if (tsel.length > 0) tsel[0].classList.remove('rest'); broadcastMyState(); done(); }
+                    });
+                }
+            });
+        }
+    };
+
+    // 2. EX04BT/JJK-3-005 夏油 傑
+    S['EX04BT/JJK-3-005'] = {
+        getContinuousBpBonus(engine, cardEl) {
+            if (!engine.isMyTurn || !cardEl.parentElement?.closest('#my-front-line')) return 0;
+            const sameGojo = frontTops(engine).some(c => matchesName(engine.getCardDef(c), '五条 悟'));
+            const hasRiko = [...fieldTops(engine), ...outsideCards()].some(c => matchesName(engine.getCardDef(c), '天内 理子'));
+            return (sameGojo || hasRiko) ? 1000 : 0;
+        },
+        onPlay(engine, cardEl, done) {
+            const cands = outsideCards().filter(c => {
+                const d = engine.getCardDef(c);
+                return d && d.color === 'YELLOW' && d.type === 'CHARACTER' && hasTrait(d, '呪霊') && (d.requiredEnergy?.count || 0) <= 3 && (d.apCost || 0) <= 1;
+            });
+            if (engine.getActiveApCards().length < 1 || cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '夏油 傑：可付 1 AP 場外登場黃［呪霊］', desc: '選最多 1 張 3 費↓ AP1 黃［呪霊］（支付 1 AP）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.payApForCard({ apCost: 1 });
+                    playCardNormal(engine, sel[0], { active: false }, () => done());
+                }
+            });
+        }
+    };
+
+    // 3. EX04BT/JJK-3-008 脱兎
+    S['EX04BT/JJK-3-008'] = {
+        onBouncedToHand(engine) {
+            const cands = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), '式神'));
+            if (cands.length === 0) return;
+            engine.promptModal({
+                title: '脱兎：回手時活動［式神］', desc: '選最多 1 張［式神］轉為活動：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) { sel[0].classList.remove('rest'); broadcastMyState(); } }
+            });
+        }
+    };
+
+    // 4. EX04BT/JJK-3-009 満象
+    S['EX04BT/JJK-3-009'] = {
+        canGenerateEnergyInFront() { return true; },
+        onPlay(engine, cardEl, done) {
+            const others = fieldTops(engine).filter(c => c !== cardEl && hasTrait(engine.getCardDef(c), '式神'));
+            if (others.length === 0) {
+                if (cardEl.parentElement) engine.bounceSlotTopCardToHand(cardEl.parentElement);
+                done();
+                return;
+            }
+            engine.promptModal({
+                title: '満象：將其他［式神］1 張彈回手牌', desc: '選擇 1 張其他［式神］退回手牌：', cards: others, selectCount: 1, upTo: false,
+                onConfirm: (sel) => { if (sel.length > 0) engine.bounceSlotTopCardToHand(sel[0].parentElement); done(); }
+            });
+        }
+    };
+
+    // 5. EX04BT/JJK-3-012 術式順転「蒼」
+    S['EX04BT/JJK-3-012'] = {
+        onEventPlay(engine, cardEl, done) {
+            const oppEnCands = engine.getSlotTopCards('#opp-energy-line .slot').filter(c => {
+                if (engine.isOppCardUntargetable(c, cardEl)) return false;
+                const d = engine.getCardDef(c);
+                return d && d.type === 'CHARACTER' && (d.generatedEnergy?.count ?? 1) <= 1;
+            });
+            if (oppEnCands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '術式順転「蒼」：拖出對手能源L角色至前線', desc: '選擇 1 張產能 1↓ 對手能源L角色：', cards: oppEnCands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    const target = sel[0];
+                    const oppFrontEmpty = Array.from(document.querySelectorAll('#opp-front-line .slot')).find(s => s.querySelectorAll('.card').length === 0);
+                    if (engine.isSoloTestMode) {
+                        const srcSlot = target.parentElement;
+                        let removedAny = false;
+                        let destSlot = oppFrontEmpty;
+                        if (!destSlot) {
+                            const fTops = engine.getSlotTopCards('#opp-front-line .slot');
+                            if (fTops.length > 0) {
+                                removedAny = true;
+                                destSlot = fTops[0].parentElement;
+                                Array.from(destSlot.querySelectorAll('.card')).forEach(x => engine.moveCardToZone(x, document.getElementById('opp-remove-area')));
+                            }
+                        }
+                        if (destSlot) {
+                            Array.from(srcSlot.querySelectorAll('.card')).forEach(x => destSlot.appendChild(x));
+                            recalcStacking(srcSlot);
+                            recalcStacking(destSlot);
+                        }
+                        if (!removedAny) engine.drawCards(1);
+                        broadcastMyState();
+                    } else {
+                        showSysMsg(`【術式順転「蒼」】指定對手能源L【${engine.getCardDef(target)?.name}】移至前線（若未導致對手角色進入移除區則抽 1 張）。`);
+                        if (oppFrontEmpty) engine.drawCards(1);
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 6. EX04BT/JJK-3-023 伏黒 恵
+    S['EX04BT/JJK-3-023'] = {
+        getContinuousBpBonus(engine) { return (engine.isMyTurn && (engine.discardedHandThisTurn || engine.milledFromDeckThisTurn)) ? 500 : 0; }
+    };
+
+    // 7. EX04BT/JJK-3-031 漏瑚
+    S['EX04BT/JJK-3-031'] = {
+        getContinuousBpBonus(engine) { return (engine.isMyTurn && engine.retiredByEffectOrZeroBpThisTurn) ? 1000 : 0; }
+    };
+
+    // 8. EX04BT/JJK-3-033 陀艮
+    S['EX04BT/JJK-3-033'] = {
+        onAttack(engine, cardEl, done) {
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '陀艮：可棄 1 手牌場外登場 2 費↓ 紫角色（不發動登場時）', desc: '選最多 1 張手牌置入場外：', cards: h, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                    const cands = outsideCards().filter(c => {
+                        const d = engine.getCardDef(c);
+                        return d && d.color === 'PURPLE' && d.type === 'CHARACTER' && (d.requiredEnergy?.count || 0) <= 2;
+                    });
+                    if (cands.length === 0) { done(); return; }
+                    engine.promptModal({
+                        title: '陀艮：選擇場外 2 費↓ 紫角色', desc: '選最多 1 張レスト登場（不觸發［登場時］）：', cards: cands, selectCount: 1, upTo: true,
+                        onConfirm: (osel) => { if (osel.length > 0) playCardNormal(engine, osel[0], { active: false, skipOnPlay: true }, () => done()); else done(); }
+                    });
+                }
+            });
+        }
+    };
+
+    // 9 & 40. EX04BT/JJK-3-037 & UAPR/JJK-3-037 夏油 傑
+    const jjk3037 = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(2, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => { const d = engine.getCardDef(c); return hasTrait(d, '呪霊') || hasTrait(d, '呪胎九相図'); });
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '夏油 傑：翻 2 選任意［呪霊］／［呪胎九相図］置入場外', desc: '勾選要置入場外的卡（其餘留牌組頂）：',
+                cards: cands, selectCount: cands.length, upTo: true,
+                onConfirm: (sel) => { sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area'))); done(); }
+            });
+        }
+    };
+    S['EX04BT/JJK-3-037'] = jjk3037;
+    S['UAPR/JJK-3-037'] = jjk3037;
+
+    // 10. EX04BT/JJK-3-038 夏油 傑
+    S['EX04BT/JJK-3-038'] = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            top.forEach(c => engine.recordDeckReveal(c));
+            const cands = top.filter(c => { const d = engine.getCardDef(c); return hasTrait(d, '呪霊') || hasTrait(d, '呪胎九相図'); });
+            if (cands.length === 0) { top.forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area'))); done(); return; }
+            engine.promptModal({
+                title: '夏油 傑：翻 3 選最多 1 張［呪霊］／［呪胎九相図］', desc: '加入手牌後須棄 1，其餘置入場外：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    sel.forEach(c => engine.moveCardToZone(c, document.getElementById('my-hand-area')));
+                    top.filter(c => !pSet.has(c)).forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area')));
+                    if (sel.length > 0 && handCards().length > 0) {
+                        engine.promptModal({
+                            title: '夏油 傑：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                            onConfirm: (dsel) => { if (dsel.length > 0) engine.moveCardToZone(dsel[0], document.getElementById('my-outside-area')); done(); }
+                        });
+                    } else {
+                        done();
+                    }
+                }
+            });
+        }
+    };
+
+    // 11. EX04BT/JJK-3-039 夏油 傑
+    S['EX04BT/JJK-3-039'] = {
+        canActivateMain(engine, cardEl) {
+            const rt = engine.getRuntime(cardEl);
+            const hasCopied = rt.jjk039CopiedTurn === engine.turnNumber && Array.isArray(rt.jjk039CopiedIds) && rt.jjk039CopiedIds.length > 0;
+            return !rt.usedOncePerTurn || hasCopied;
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const rt = engine.getRuntime(cardEl);
+            const btns = [];
+            if (!rt.usedOncePerTurn) {
+                btns.push({
+                    label: '① [回合1] 移除場外最多 2 種非レイド紅［呪霊］並複製［起動メイン］', color: '#4f9678',
+                    onClick: () => {
+                        const cands = outsideCards().filter(c => {
+                            const d = engine.getCardDef(c);
+                            return d && d.color === 'RED' && hasTrait(d, '呪霊') && !isRaidCard(d);
+                        });
+                        rt.usedOncePerTurn = true;
+                        if (cands.length === 0) { done(); return; }
+                        engine.promptModal({
+                            title: '夏油 傑：移除場外最多 2 張異名非レイド紅［呪霊］', desc: '選最多 2 張移至移除區：',
+                            cards: cands, selectCount: 2, upTo: true,
+                            onConfirm: (sel) => {
+                                const seen = new Set();
+                                const copied = [];
+                                sel.forEach(c => {
+                                    const d = engine.getCardDef(c);
+                                    if (!d || seen.has(d.name)) return;
+                                    seen.add(d.name);
+                                    engine.moveCardToZone(c, document.getElementById('my-remove-area'));
+                                    copied.push(d.id);
+                                });
+                                rt.jjk039CopiedTurn = engine.turnNumber;
+                                rt.jjk039CopiedIds = copied;
+                                done();
+                            }
+                        });
+                    }
+                });
+            }
+            if (rt.jjk039CopiedTurn === engine.turnNumber && Array.isArray(rt.jjk039CopiedIds)) {
+                rt.jjk039CopiedIds.forEach(cid => {
+                    const cSc = window.UACardScripts?.[cid];
+                    if (cSc && typeof cSc.onActivateMain === 'function') {
+                        btns.push({
+                            label: `發動複製能力：${cid}`, color: '#e67e22',
+                            onClick: () => cSc.onActivateMain(engine, cardEl, slot, done)
+                        });
+                    }
+                });
+            }
+            if (btns.length === 0) { done(); return; }
+            btns.push({ label: '取消', color: '#7f8c8d', onClick: done });
+            engine.promptModal({ title: '夏油 傑［起動メイン］', desc: '選擇發動項目：', cards: [cardEl], customButtons: btns });
+        }
+    };
+
+    // 12. EX04BT/JJK-3-042 虎杖 悠仁
+    S['EX04BT/JJK-3-042'] = {
+        canActivateMain(engine, cardEl) { return !!cardEl.parentElement?.closest('#my-front-line') && !engine.getRuntime(cardEl).usedOncePerTurn; },
+        onActivateMain(engine, cardEl, slot, done) {
+            const rt = engine.getRuntime(cardEl);
+            rt.usedOncePerTurn = true;
+            const opp4k = engine.getSlotTopCards('#opp-front-line .slot').filter(c => engine.getEffectiveCardBp(c) >= 4000).length;
+            if (opp4k >= 2) engine.addSlotBp(cardEl.parentElement, 1000);
+            if (opp4k >= 4) { rt.tempKeywords.IMPACT = Math.max(rt.tempKeywords.IMPACT || 0, 1); engine.updateEnergyHUD(); }
+            done();
+        }
+    };
+
+    // 13. EX04BT/JJK-3-049 釘崎 野薔薇
+    S['EX04BT/JJK-3-049'] = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            const h = handCards();
+            if (h.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '釘崎 野薔薇：捨棄 1 張手牌', desc: '若捨棄［呪術師］，對手同費或同原 BP 前線角色 BP-3000：',
+                cards: h, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    const dd = engine.getCardDef(sel[0]);
+                    engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                    if (!hasTrait(dd, '呪術師')) { done(); return; }
+                    const req = dd?.requiredEnergy?.count || 0;
+                    const bp = dd?.bp || 0;
+                    pickOppField(engine, cardEl, '#opp-front-line .slot', {
+                        title: '釘崎 野薔薇：BP-3000', desc: `選最多 1 張必要能源 ${req} 或原 BP ${bp} 的對手前線角色：`, max: 1, min: 0,
+                        filter: (c, od) => (od?.requiredEnergy?.count || 0) === req || (od?.bp || 0) === bp
+                    }, (osel) => {
+                        if (osel.length > 0) engine.addSlotBp(osel[0].parentElement, -3000);
+                        done();
+                    });
+                }
+            });
+        },
+        canActivateMain(engine, cardEl) { return !engine.getRuntime(cardEl).usedOncePerTurn && handCards().length > 0; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.promptModal({
+                title: '釘崎 野薔薇：棄 1 手牌使［呪術師］BP+500', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.getRuntime(cardEl).usedOncePerTurn = true;
+                    engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                    const cands = fieldTops(engine).filter(c => hasTrait(engine.getCardDef(c), '呪術師'));
+                    if (cands.length === 0) { done(); return; }
+                    engine.promptModal({
+                        title: '選擇［呪術師］BP+500', desc: '選 1 張：', cards: cands, selectCount: 1, upTo: false,
+                        onConfirm: (csel) => { if (csel.length > 0) engine.addSlotBp(csel[0].parentElement, 500); done(); }
+                    });
+                }
+            });
+        }
+    };
+
+    // 14. EX04BT/JJK-3-050 日下部 篤也
+    S['EX04BT/JJK-3-050'] = {
+        getProtections() { return { untargetableMinSourceBp: 4000 }; }
+    };
+
+    // 15. EX04BT/JJK-3-061 脹相
+    S['EX04BT/JJK-3-061'] = {
+        onPlay(engine, cardEl, done) {
+            const step2 = () => {
+                const cands = outsideCards().filter(c => matchesName(engine.getCardDef(c), '壊相') || matchesName(engine.getCardDef(c), '血塗'));
+                if (cands.length === 0) { done(); return; }
+                engine.promptModal({
+                    title: '脹相：回收場外〈壊相〉／〈血塗〉（須棄 1 手牌）', desc: '選最多 1 張加入手牌：', cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        if (sel.length === 0) { done(); return; }
+                        engine.moveCardToZone(sel[0], document.getElementById('my-hand-area'));
+                        if (handCards().length > 0) {
+                            engine.promptModal({
+                                title: '脹相：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                                onConfirm: (dsel) => { if (dsel.length > 0) engine.moveCardToZone(dsel[0], document.getElementById('my-outside-area')); done(); }
+                            });
+                        } else {
+                            done();
+                        }
+                    }
+                });
+            };
+            const maxMill = Math.min(2, deckCards().length);
+            if (maxMill === 0) { step2(); return; }
+            engine.promptModal({
+                title: '脹相：牌組上方最多 2 張置入場外', desc: '選擇堆墓張數：', cards: [cardEl],
+                customButtons: [
+                    { label: '堆 2 張', color: '#4f9678', onClick: () => { engine.millDeckCards(2); step2(); } },
+                    { label: '堆 1 張', color: '#3498db', onClick: () => { engine.millDeckCards(1); step2(); } },
+                    { label: '不堆墓', color: '#7f8c8d', onClick: step2 }
+                ]
+            });
+        }
+    };
+
+    // 16. EX04BT/JJK-3-062 脹相
+    S['EX04BT/JJK-3-062'] = {
+        onPlay(engine, cardEl, done) {
+            engine.drawCards(1);
+            const cands = handCards().filter(c => matchesName(engine.getCardDef(c), '壊相') || matchesName(engine.getCardDef(c), '血塗'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '脹相：手牌登場〈壊相〉／〈血塗〉', desc: '選最多 1 張レスト登場：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playCardNormal(engine, sel[0], { active: false }, () => done()); else done(); }
+            });
+        },
+        canActivateMain(engine, cardEl) {
+            if (!cardEl.parentElement?.closest('#my-front-line') || engine.getRuntime(cardEl).usedOncePerTurn) return false;
+            const fl = frontTops(engine);
+            return fl.some(c => matchesName(engine.getCardDef(c), '壊相')) && fl.some(c => matchesName(engine.getCardDef(c), '血塗'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            fieldTops(engine).forEach(c => {
+                const d = engine.getCardDef(c);
+                if (matchesName(d, '壊相') || matchesName(d, '血塗')) engine.addSlotBp(c.parentElement, 500);
+            });
+            done();
+        }
+    };
+
+    // 17. EX04BT/JJK-3-068 地下鉄のホーム
+    S['EX04BT/JJK-3-068'] = {
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest'); },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.promptModal({
+                title: '地下鉄のホーム［起動メイン］', desc: '選擇發動效果：', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '① 橫置：牌組頂 1 張置入場外', color: '#4f9678',
+                        onClick: () => { cardEl.classList.add('rest'); engine.millDeckCards(1); broadcastMyState(); done(); }
+                    },
+                    {
+                        label: '② 橫置並退場此場地：場外〈夏油〉／［呪霊］／［呪胎九相図］置牌組頂', color: '#e67e22',
+                        onClick: () => {
+                            cardEl.classList.add('rest');
+                            engine.retireCardFromSlot(cardEl.parentElement, () => {
+                                const cands = outsideCards().filter(c => {
+                                    const d = engine.getCardDef(c);
+                                    return matchesName(d, '夏油 傑') || hasTrait(d, '呪霊') || hasTrait(d, '呪胎九相図');
+                                });
+                                if (cands.length === 0) { done(); return; }
+                                engine.promptModal({
+                                    title: '選擇置於牌組頂的卡', desc: '選 1 張：', cards: cands, selectCount: 1, upTo: false,
+                                    onConfirm: (sel) => { if (sel.length > 0) engine.moveCardToZone(sel[0], document.getElementById('my-deck-area')); done(); }
+                                });
+                            });
+                        }
+                    },
+                    { label: '取消', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 18. EX04BT/JJK-3-071 存在しない記憶
+    S['EX04BT/JJK-3-071'] = {
+        onEventPlay(engine, cardEl, done) {
+            const fl = frontTops(engine);
+            const names = ['脹相', '壊相', '血塗', '虎杖 悠仁'];
+            const picked = [];
+            let chosoEl = null;
+            const runIdx = (idx) => {
+                if (idx >= names.length) {
+                    if (chosoEl && picked.length >= 2) {
+                        const rt = engine.getRuntime(chosoEl);
+                        rt.tempKeywords.IMPACT_PLUS = (rt.tempKeywords.IMPACT_PLUS || 0) + 1;
+                        engine.updateEnergyHUD();
+                    }
+                    if (chosoEl && picked.length >= 3) engine.drawCards(1);
+                    done();
+                    return;
+                }
+                const cands = fl.filter(c => matchesName(engine.getCardDef(c), names[idx]) && !picked.includes(c));
+                if (cands.length === 0) { runIdx(idx + 1); return; }
+                engine.promptModal({
+                    title: `存在しない記憶：選前線〈${names[idx]}〉`, desc: '選最多 1 張 BP+1000：', cards: cands, selectCount: 1, upTo: true,
+                    onConfirm: (sel) => {
+                        if (sel.length > 0) {
+                            picked.push(sel[0]);
+                            if (names[idx] === '脹相') chosoEl = sel[0];
+                            engine.addSlotBp(sel[0].parentElement, 1000);
+                        }
+                        runIdx(idx + 1);
+                    }
+                });
+            };
+            runIdx(0);
+        }
+    };
+
+    // 19. UA02BT/JJK-1-005 狗巻 棘
+    S['UA02BT/JJK-1-005'] = {
+        canActivateMain(engine, cardEl) { return !engine.getRuntime(cardEl).usedOncePerTurn && engine.getActiveApCards().length >= 1; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.payApForCard({ apCost: 1 });
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            frontTops(engine).forEach(c => { if (engine.getCardDef(c)?.type === 'CHARACTER') engine.addSlotBp(c.parentElement, 1000); });
+            done();
+        }
+    };
+
+    // 20. UA02BT/JJK-1-011 五条 悟
+    S['UA02BT/JJK-1-011'] = {
+        getProtections(engine) { return !engine.isMyTurn ? { targetTaxAp: 1 } : {}; }
+    };
+
+    // 21. UA02BT/JJK-1-027 嵌合暗翳庭
+    S['UA02BT/JJK-1-027'] = {
+        canActivateMain(engine, cardEl) { return !engine.getRuntime(cardEl).usedOncePerTurn && engine.getActiveApCards().length >= 1; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.payApForCard({ apCost: 1 });
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            fieldTops(engine).forEach(c => { if (hasTrait(engine.getCardDef(c), '式神')) engine.addSlotBp(c.parentElement, 1000); });
+            done();
+        },
+        onAllyAttack(engine, cardEl, done, ctx) {
+            const rt = engine.getRuntime(cardEl);
+            if (rt.jjk027AtkTurn === engine.turnNumber || !matchesName(ctx?.attackerDef, '伏黒 恵')) { done(); return; }
+            const cands = frontTops(engine).filter(c => hasTrait(engine.getCardDef(c), '式神'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '嵌合暗翳庭：活動前線［式神］', desc: '選最多 1 張前線［式神］轉為活動（每回合 1 次）：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) { rt.jjk027AtkTurn = engine.turnNumber; sel[0].classList.remove('rest'); broadcastMyState(); }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 22. UA02BT/JJK-1-028 無量空処
+    function checkMuryoRetire(engine, cardEl, done) {
+        if (!frontTops(engine).some(c => matchesName(engine.getCardDef(c), '五条 悟'))) {
+            engine.retireCardFromSlot(cardEl.parentElement, done);
+        } else {
+            done();
+        }
+    }
+    S['UA02BT/JJK-1-028'] = {
+        onPlay(engine, cardEl, done) {
+            pickOppField(engine, cardEl, '#opp-front-line .slot', { title: '無量空処：レスト並持續封鎖對手前線', desc: '選最多 1 張：', max: 1, min: 0 }, (sel) => {
+                if (sel.length > 0) {
+                    engine.requestRestOpponentCard(sel[0]);
+                    engine.requestFreezeOpponentCard(sel[0]);
+                    engine.getRuntime(cardEl).jjk028LockedSlotId = sel[0].parentElement?.id || '';
+                }
+                done();
+            });
+        },
+        onTurnStart(engine, cardEl, done) {
+            const sid = engine.getRuntime(cardEl)?.jjk028LockedSlotId;
+            if (sid) {
+                const slot = document.getElementById(sid);
+                const top = slot ? engine.getTopCardInSlot(slot) : null;
+                if (top) engine.requestFreezeOpponentCard(top);
+            }
+            done();
+        },
+        onAttackPhaseEnd: checkMuryoRetire,
+        onOppAttackPhaseEnd: checkMuryoRetire
+    };
+
+    // 23 & 39. UA02BT/JJK-1-038 & UAPR/JJK-1-038 虎杖 悠仁
+    const jjk1038 = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(5, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => matchesName(engine.getCardDef(c), '宿儺の指'));
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: '虎杖 悠仁：檢索〈宿儺の指〉', desc: '選最多 1 張加入手牌（加入後須將 1 張手牌置於牌組底）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    sel.forEach(c => { engine.recordDeckReveal(c); engine.moveCardToZone(c, document.getElementById('my-hand-area')); });
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (sel.length > 0 && handCards().length > 0) {
+                        engine.promptModal({
+                            title: '虎杖 悠仁：1 張手牌置於牌組底', desc: '選 1 張手牌置於牌組底：', cards: handCards(), selectCount: 1, upTo: false,
+                            onConfirm: (hsel) => { if (hsel.length > 0) moveToDeckBottom(hsel[0]); done(); }
+                        });
+                    } else {
+                        done();
+                    }
+                }
+            });
+        }
+    };
+    S['UA02BT/JJK-1-038'] = jjk1038;
+    S['UAPR/JJK-1-038'] = jjk1038;
+
+    // 24. UA02BT/JJK-1-052 七海 建人
+    S['UA02BT/JJK-1-052'] = {
+        onAttack(engine, cardEl, done) {
+            if (deckCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '七海 建人：堆墓 1 張使對手 BP1500+ 角色 BP-1000', desc: '是否將牌組頂 1 張置入場外？', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '堆墓 1 張', color: '#4f9678',
+                        onClick: () => {
+                            engine.millDeckCards(1);
+                            pickOppField(engine, cardEl, '#opp-front-line .slot, #opp-energy-line .slot', { title: '七海 建人：BP-1000', desc: '選最多 1 張 BP1500+ 對手角色：', max: 1, min: 0, minBp: 1500 }, (sel) => {
+                                if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, -1000);
+                                done();
+                            });
+                        }
+                    },
+                    { label: '不發動', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 25. UA02BT/JJK-1-060 東堂 葵
+    S['UA02BT/JJK-1-060'] = {
+        onAttack(engine, cardEl, done) {
+            const flOthers = frontTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            const enOthers = energyTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            if (flOthers.length === 0 || enOthers.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '東堂 葵：交換前線與能源L其他角色', desc: '選最多 1 張前線其他角色（不選則取消）：', cards: flOthers, selectCount: 1, upTo: true,
+                onConfirm: (fsel) => {
+                    if (fsel.length === 0) { done(); return; }
+                    engine.promptModal({
+                        title: '東堂 葵：選擇能源L其他角色互換', desc: '選 1 張：', cards: enOthers, selectCount: 1, upTo: false,
+                        onConfirm: (esel) => { if (esel.length > 0) swapTwoCards(fsel[0], esel[0]); done(); }
+                    });
+                }
+            });
+        }
+    };
+
+    // 26 & 37. UA02BT/JJK-1-063 & UA02ST/JJK-1-063 宿儺の指
+    const jjkFinger = {
+        onEventPlay(engine, cardEl, done) {
+            const lifeCards = Array.from(document.querySelectorAll('#my-life-area .card'));
+            const activeItadori = fieldTops(engine).filter(c => !c.classList.contains('rest') && matchesName(engine.getCardDef(c), '虎杖 悠仁'));
+            const resolveEff = () => { engine.drawCards(1); engine.activateMyApCards(1); done(); };
+            const btns = [];
+            if (lifeCards.length > 0) {
+                btns.push({
+                    label: '① 生命區 1 張置入場外', color: '#e67e22',
+                    onClick: () => { engine.moveCardToZone(lifeCards[lifeCards.length - 1], document.getElementById('my-outside-area')); resolveEff(); }
+                });
+            }
+            if (activeItadori.length > 0) {
+                btns.push({
+                    label: '② 橫置活動的〈虎杖 悠仁〉1 張', color: '#4f9678',
+                    onClick: () => {
+                        engine.promptModal({
+                            title: '選擇橫置的〈虎杖 悠仁〉', desc: '選 1 張：', cards: activeItadori, selectCount: 1, upTo: false,
+                            onConfirm: (sel) => { if (sel.length > 0) { sel[0].classList.add('rest'); broadcastMyState(); resolveEff(); } else done(); }
+                        });
+                    }
+                });
+            }
+            if (btns.length === 0) { showSysMsg('❌ 無法支付〈宿儺の指〉使用代價（無生命且無活動〈虎杖 悠仁〉）'); done(); return; }
+            engine.promptModal({ title: '宿儺の指：支付使用代價', desc: '請選擇 1 項代價（支付後抽 1 並活動 1 張 AP）：', cards: [cardEl], customButtons: btns });
+        }
+    };
+    S['UA02BT/JJK-1-063'] = jjkFinger;
+    S['UA02ST/JJK-1-063'] = jjkFinger;
+
+    // 27. UA02BT/JJK-1-068 夏油 傑
+    S['UA02BT/JJK-1-068'] = {
+        onPlay(engine, cardEl, done) {
+            const others = fieldTops(engine).filter(c => c !== cardEl && engine.getCardDef(c)?.type === 'CHARACTER');
+            if (others.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '夏油 傑：退場其他角色 1 張翻 6 檢索［呪霊］', desc: '選最多 1 張其他角色退場：', cards: others, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.retireCardFromSlot(sel[0].parentElement, () => {
+                        const dc = deckCards();
+                        const n = Math.min(6, dc.length);
+                        if (n === 0) { done(); return; }
+                        const top = dc.slice(dc.length - n).reverse();
+                        const cands = top.filter(c => hasTrait(engine.getCardDef(c), '呪霊'));
+                        if (cands.length === 0) { top.forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area'))); done(); return; }
+                        engine.promptModal({
+                            title: '夏油 傑：選最多 2 張［呪霊］加入手牌', desc: '其餘置入場外：', cards: cands, selectCount: 2, upTo: true,
+                            onConfirm: (psel) => {
+                                const pSet = new Set(psel);
+                                psel.forEach(c => { engine.recordDeckReveal(c); engine.moveCardToZone(c, document.getElementById('my-hand-area')); });
+                                top.filter(c => !pSet.has(c)).forEach(c => engine.moveCardToZone(c, document.getElementById('my-outside-area')));
+                                done();
+                            }
+                        });
+                    });
+                }
+            });
+        }
+    };
+
+    // 28. UA02BT/JJK-1-085 吉野 順平＆澱月
+    S['UA02BT/JJK-1-085'] = {
+        onPlay(engine, cardEl, done) {
+            if (!fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '真人')) || deckCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '吉野 順平＆澱月：有〈真人〉可堆墓 3 張', desc: '是否將牌組頂 3 張置入場外？', cards: [cardEl],
+                customButtons: [
+                    { label: '堆墓 3 張', color: '#4f9678', onClick: () => { engine.millDeckCards(3); done(); } },
+                    { label: '不堆墓', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        },
+        onRetire(engine, cardEl, done) {
+            if (!fieldTops(engine).some(c => matchesName(engine.getCardDef(c), '真人'))) { done(); return; }
+            const cands = [...handCards(), ...outsideCards()].filter(c => matchesName(engine.getCardDef(c), '吉野 順平：異形'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '吉野 順平＆澱月［退場時］：登場〈吉野 順平：異形〉', desc: '選最多 1 張レスト登場：', cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => { if (sel.length > 0) playCardNormal(engine, sel[0], { active: false }, () => done()); else done(); }
+            });
+        }
+    };
+
+    // 29. UA02BT/JJK-1-094 自閉円頓裹
+    S['UA02BT/JJK-1-094'] = {
+        onAllyAttack(engine, cardEl, done, ctx) {
+            const rt = engine.getRuntime(cardEl);
+            if (rt.usedOncePerTurn || !matchesName(ctx?.attackerDef, '真人')) { done(); return; }
+            const others = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER' && !matchesName(engine.getCardDef(c), '真人'));
+            if (others.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '自閉円頓裹：可退場 1 張非〈真人〉角色登場［改造人間］', desc: '選最多 1 張退場：', cards: others, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    rt.usedOncePerTurn = true;
+                    engine.retireCardFromSlot(sel[0].parentElement, () => {
+                        const cands = [...handCards(), ...outsideCards()].filter(c => engine.getCardDef(c)?.type === 'CHARACTER' && hasTrait(engine.getCardDef(c), '改造人間'));
+                        if (cands.length === 0) { done(); return; }
+                        engine.promptModal({
+                            title: '自閉円頓裹：登場［改造人間］（アクティブ）', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true,
+                            onConfirm: (psel) => { if (psel.length > 0) playCardNormal(engine, psel[0], { active: true }, () => done()); else done(); }
+                        });
+                    });
+                }
+            });
+        }
+    };
+
+    // 30. UA02BT/JJK-1-097 存在しない記憶
+    S['UA02BT/JJK-1-097'] = {
+        onEventPlay(engine, cardEl, done) {
+            const todos = fieldTops(engine).filter(c => matchesName(engine.getCardDef(c), '東堂 葵'));
+            const others = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER' && !matchesName(engine.getCardDef(c), '東堂 葵'));
+            let pickedTodo = null;
+            const step2 = () => {
+                if (others.length === 0) { done(); return; }
+                engine.promptModal({
+                    title: '存在しない記憶：選〈東堂 葵〉以外角色 BP+1000', desc: '選最多 1 張：', cards: others, selectCount: 1, upTo: true,
+                    onConfirm: (osel) => {
+                        if (osel.length > 0) {
+                            engine.addSlotBp(osel[0].parentElement, 1000);
+                            if (pickedTodo) {
+                                const trt = engine.getRuntime(pickedTodo);
+                                trt.tempKeywords.IMPACT_PLUS = (trt.tempKeywords.IMPACT_PLUS || 0) + 1;
+                                engine.updateEnergyHUD();
+                            }
+                        }
+                        done();
+                    }
+                });
+            };
+            if (todos.length === 0) { step2(); return; }
+            engine.promptModal({
+                title: '存在しない記憶：選〈東堂 葵〉BP+1000', desc: '選最多 1 張：', cards: todos, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) { pickedTodo = sel[0]; engine.addSlotBp(sel[0].parentElement, 1000); }
+                    step2();
+                }
+            });
+        }
+    };
+
+    // 31. UA02NC/JJK-2-003 夏油 傑
+    S['UA02NC/JJK-2-003'] = {
+        getContinuousBpBonus(engine, cardEl) {
+            if (!engine.isMyTurn || !cardEl.parentElement?.closest('#my-front-line')) return 0;
+            return frontTops(engine).some(c => matchesName(engine.getCardDef(c), '五条 悟')) ? 500 : 0;
+        },
+        getAllyBpBonus(engine, selfEl, targetEl) {
+            if (!engine.isMyTurn || !selfEl.parentElement?.closest('#my-front-line') || targetEl === selfEl) return 0;
+            if (!targetEl.parentElement?.closest('#my-front-line')) return 0;
+            return matchesName(engine.getCardDef(targetEl), '五条 悟') ? 500 : 0;
+        },
+        canActivateMain(engine, cardEl) { return !engine.getRuntime(cardEl).usedOncePerTurn && handCards().length > 0; },
+        onActivateMain(engine, cardEl, slot, done) {
+            engine.promptModal({
+                title: '夏油 傑：棄 1 手牌獲得前線產能', desc: '選擇 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        const rt = engine.getRuntime(cardEl);
+                        rt.usedOncePerTurn = true;
+                        engine.moveCardToZone(sel[0], document.getElementById('my-outside-area'));
+                        rt.tempKeywords.GENERATE_ENERGY_IN_FRONT = true;
+                        engine.updateEnergyHUD();
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 32. UA02NC/JJK-2-004 五条 悟
+    S['UA02NC/JJK-2-004'] = {
+        getContinuousDamage(engine, cardEl) {
+            if (!engine.isMyTurn || !cardEl.parentElement?.closest('#my-front-line')) return 0;
+            return frontTops(engine).some(c => matchesName(engine.getCardDef(c), '夏油 傑')) ? 2 : 0;
+        },
+        onRetire(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => {
+                const d = engine.getCardDef(c);
+                return matchesName(d, '五条 悟') || matchesName(d, '家入 硝子') || matchesName(d, '夏油 傑');
+            });
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: '五条 悟［退場時］：檢索高專三人組', desc: '選最多 1 張加入手牌（加入後須棄 1 手牌）：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    sel.forEach(c => { engine.recordDeckReveal(c); engine.moveCardToZone(c, document.getElementById('my-hand-area')); });
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (sel.length > 0 && handCards().length > 0) {
+                        engine.promptModal({
+                            title: '五条 悟：捨棄 1 張手牌', desc: '選 1 張手牌置入場外：', cards: handCards(), selectCount: 1, upTo: false,
+                            onConfirm: (dsel) => { if (dsel.length > 0) engine.moveCardToZone(dsel[0], document.getElementById('my-outside-area')); done(); }
+                        });
+                    } else {
+                        done();
+                    }
+                }
+            });
+        }
+    };
+
+    // 33. UA02NC/JJK-2-005 伏黒 恵
+    S['UA02NC/JJK-2-005'] = {
+        onPlay(engine, cardEl, done) {
+            const dc = deckCards();
+            const n = Math.min(3, dc.length);
+            if (n === 0) { done(); return; }
+            const top = dc.slice(dc.length - n).reverse();
+            const cands = top.filter(c => {
+                const d = engine.getCardDef(c);
+                return matchesName(d, '嵌合暗翳庭') || (d?.type === 'CHARACTER' && hasTrait(d, '式神'));
+            });
+            if (cands.length === 0) { top.forEach(c => moveToDeckBottom(c)); done(); return; }
+            engine.promptModal({
+                title: '伏黒 恵：選〈嵌合暗翳庭〉或［式神］角色', desc: '選最多 1 張置於牌組頂或場外，其餘置於牌組底：',
+                cards: cands, selectCount: 1, upTo: true,
+                onConfirm: (sel) => {
+                    const pSet = new Set(sel);
+                    top.filter(c => !pSet.has(c)).forEach(c => moveToDeckBottom(c));
+                    if (sel.length === 0) { done(); return; }
+                    const chosen = sel[0];
+                    engine.recordDeckReveal(chosen);
+                    engine.promptModal({
+                        title: `選擇【${engine.getCardDef(chosen)?.name}】去向`, desc: '置於牌組上方或場外？', cards: [chosen],
+                        customButtons: [
+                            { label: '置於牌組上方', color: '#4f9678', onClick: () => { engine.moveCardToZone(chosen, document.getElementById('my-deck-area')); done(); } },
+                            { label: '置入場外', color: '#e67e22', onClick: () => { engine.moveCardToZone(chosen, document.getElementById('my-outside-area')); done(); } }
+                        ]
+                    });
+                }
+            });
+        }
+    };
+
+    // 34. UA02NC/JJK-2-008 七海 建人
+    S['UA02NC/JJK-2-008'] = {
+        onRetire(engine, cardEl, done) {
+            if (deckCards().length === 0) { done(); return; }
+            engine.promptModal({
+                title: '七海 建人［退場時］：可堆墓 1 張使角色 BP+1000', desc: '是否堆墓 1 張？', cards: [cardEl],
+                customButtons: [
+                    {
+                        label: '堆墓 1 張', color: '#4f9678',
+                        onClick: () => {
+                            engine.millDeckCards(1);
+                            const cs = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER');
+                            if (cs.length === 0) { done(); return; }
+                            engine.promptModal({ title: 'BP+1000', desc: '選最多 1 張我方角色：', cards: cs, selectCount: 1, upTo: true, onConfirm: (sel) => { if (sel.length > 0) engine.addSlotBp(sel[0].parentElement, 1000); done(); } });
+                        }
+                    },
+                    { label: '不堆墓', color: '#7f8c8d', onClick: done }
+                ]
+            });
+        }
+    };
+
+    // 35. UA02NC/JJK-2-010 東堂 葵
+    S['UA02NC/JJK-2-010'] = {
+        canActivateMain(engine, cardEl) {
+            if (engine.getRuntime(cardEl).usedOncePerTurn) return false;
+            const otherLine = cardEl.parentElement?.closest('#my-front-line') ? energyTops(engine) : frontTops(engine);
+            return otherLine.some(c => hasTrait(engine.getCardDef(c), '京都校'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const otherLine = cardEl.parentElement?.closest('#my-front-line') ? energyTops(engine) : frontTops(engine);
+            const cands = otherLine.filter(c => hasTrait(engine.getCardDef(c), '京都校'));
+            if (cands.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '東堂 葵：與另一條線［京都校］互換位置', desc: '選擇 1 張互換：', cards: cands, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length > 0) {
+                        engine.getRuntime(cardEl).usedOncePerTurn = true;
+                        swapTwoCards(cardEl, sel[0]);
+                    }
+                    done();
+                }
+            });
+        }
+    };
+
+    // 36. UA02NC/JJK-2-011 真人
+    S['UA02NC/JJK-2-011'] = {
+        getContinuousEnergyBoost(engine) { return (engine.isMyTurn && (engine.retiredCharNamesThisTurn || []).length > 0) ? 1 : 0; },
+        canActivateMain(engine, cardEl) {
+            return !engine.getRuntime(cardEl).usedOncePerTurn && fieldTops(engine).some(c => engine.getCardDef(c)?.type === 'CHARACTER' && !matchesName(engine.getCardDef(c), '真人'));
+        },
+        onActivateMain(engine, cardEl, slot, done) {
+            const others = fieldTops(engine).filter(c => engine.getCardDef(c)?.type === 'CHARACTER' && !matchesName(engine.getCardDef(c), '真人'));
+            if (others.length === 0) { done(); return; }
+            engine.promptModal({
+                title: '真人：退場 1 張非〈真人〉角色強化［呪霊］／［改造人間］', desc: '選擇 1 張退場：', cards: others, selectCount: 1, upTo: false,
+                onConfirm: (sel) => {
+                    if (sel.length === 0) { done(); return; }
+                    engine.getRuntime(cardEl).usedOncePerTurn = true;
+                    engine.retireCardFromSlot(sel[0].parentElement, () => {
+                        const cands = fieldTops(engine).filter(c => { const d = engine.getCardDef(c); return hasTrait(d, '呪霊') || hasTrait(d, '改造人間'); });
+                        if (cands.length === 0) { done(); return; }
+                        engine.promptModal({ title: '真人：BP+1000', desc: '選最多 1 張：', cards: cands, selectCount: 1, upTo: true, onConfirm: (bsel) => { if (bsel.length > 0) engine.addSlotBp(bsel[0].parentElement, 1000); done(); } });
+                    });
+                }
+            });
+        }
+    };
+
+    // 38. UA02ST/JJK-1-108 東京都立呪術高等専門学校
+    S['UA02ST/JJK-1-108'] = {
+        onPlay(engine, cardEl, done) { cardEl.classList.remove('rest'); broadcastMyState(); done(); },
+        canActivateMain(engine, cardEl) { return !cardEl.classList.contains('rest') && !engine.getRuntime(cardEl).usedOncePerTurn && engine.usedEventCountThisTurn > 0; },
+        onActivateMain(engine, cardEl, slot, done) {
+            cardEl.classList.add('rest');
+            engine.getRuntime(cardEl).usedOncePerTurn = true;
+            fieldTops(engine).forEach(c => { if (engine.getCardDef(c)?.type === 'CHARACTER') engine.addSlotBp(c.parentElement, 1000); });
+            broadcastMyState();
+            done();
+        }
+    };
+
+    if (typeof window.registerCardScripts === 'function') window.registerCardScripts(S);
+    else window.UACardScripts = Object.assign(window.UACardScripts || {}, S);
+})();
