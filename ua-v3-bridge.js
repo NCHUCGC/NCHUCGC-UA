@@ -2021,33 +2021,46 @@
             }
             filter.maxBp = lim;
           }
+          if (filter.maxBp !== undefined && typeof engine.consumeBpRangeBonus === 'function') {
+            filter.maxBp += engine.consumeBpRangeBonus();
+          }
           const sourceKind = ctx.isTrigger ? 'TRIGGER'
             : (def?.type === 'EVENT' ? 'EVENT_FROM_HAND' : (def?.type || 'CHARACTER'));
           const targetOwner = step.owner || 'OPP';
           const cands = getZoneCards(engine, targetOwner, step.line || 'FRONT').filter(c => {
             if (targetOwner === 'OPP') {
+              if (typeof engine.isOppCardUntargetable === 'function' && engine.isOppCardUntargetable(c, sourceCardEl, !!ctx.isTrigger)) return false;
               const v = evalContinuousView(engine, c);
               if (isUntargetableBySourceView(v, sourceKind)) return false;
             }
             return matchesFilter(engine, c, filter, sourceCardEl, ctx);
           });
           const storeKey = step.storeAs || 'selected';
-          const setResult = (sel) => {
-            ctx.vars[storeKey] = sel;
-            if (!step.storeAs || step.storeAs === 'selected') ctx.selected = sel;
+          const finalizePick = (sel) => {
+            const picked = sel || [];
+            const commit = (finalPicked) => {
+              ctx.vars[storeKey] = finalPicked;
+              if (!step.storeAs || step.storeAs === 'selected') ctx.selected = finalPicked;
+              next();
+            };
+            if (targetOwner === 'OPP' && picked.length > 0 && typeof engine.enforceOppTargetTaxes === 'function') {
+              engine.enforceOppTargetTaxes(picked, () => commit(picked), () => commit([]));
+              return;
+            }
+            commit(picked);
           };
-          if (cands.length === 0) { setResult([]); next(); return; }
+          if (cands.length === 0) { finalizePick([]); return; }
           const maxC = Math.min(step.max ?? 1, cands.length);
           const minC = Math.min(step.min ?? 1, cands.length);
           if (cands.length === 1 && minC === 1 && maxC === 1) {
-            setResult([cands[0]]);
-            next(); return;
+            finalizePick([cands[0]]);
+            return;
           }
           engine.promptModal({
             title: `【${def?.name || '效果'}】選擇目標`,
             desc: `請選擇 ${minC === maxC ? maxC : `最多 ${maxC}`} 張目標卡片：`,
             cards: cands, selectCount: maxC, upTo: minC === 0,
-            onConfirm: (sel) => { setResult(sel || []); next(); }
+            onConfirm: (sel) => finalizePick(sel || [])
           });
           return;
         }

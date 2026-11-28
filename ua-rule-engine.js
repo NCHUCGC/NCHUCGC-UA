@@ -45,39 +45,378 @@ constructor() {
             this._queuedOppEvents = [];
             this.oppSyncedKeywords = {};
             this.oppSyncedEffectiveBp = {};
+            this.oppSyncedProtections = {};
             this.triggerActivatedThisTurn = false;
             this.triggeredThisTurn = false;
+            this.oppTriggeredThisTurn = false;
             this.oppFrontRetiredThisTurn = false;
             this.sakamotoHouseRuleActive = false;
+            this.retiredCharNamesThisTurn = [];
+            this.tempTreatAsTypeRules = [];
+            this.targetTaxes = [];
+            this.usedNamedBranches = new Set();
+            this.v3DelayedTriggers = [];
+            this.oppNextTurnMoveRule = null;
+            this.myPendingMoveRule = null;
+            this.myCurrentTurnMoveRule = null;
+            this.currentBlockedTriggers = [];
+            this.specialWinner = null;
+            this.winReason = '';
             this.currentAttackInfo = null;
+            this._rawFinalizeDrop = null;
+            this.drawCountThisTurn = 0;
+            this.discardedHandThisTurn = false;
+            this.oppDiscardedHandThisTurn = false;
+            this.enteredFromOutsideThisTurn = false;
+            this.enteredFromRemoveThisTurn = false;
+            this.enteredGetTriggerCharThisTurn = false;
+            this.enteredCharsWithTraitsThisTurn = [];
+            this.usedEventTraitsThisTurn = new Set();
+            this.tookLifeToHandThisTurn = false;
+            this.revealedMinEnergy5ThisTurn = false;
+            this.dealtPlayerDamageThisTurn = false;
+            this.nextBpRangeBonus = 0;
+            this.replaceOppDrawWithSelf = false;
+            this.usedFreeRaidNamesThisTurn = new Set();
+            this.pendingMainApFree = [];
+            this.retiredFieldThisTurn = false;
+            this.usedEventNamesThisTurn = new Set();
+            this.attackedCharNamesThisTurn = new Set();
+            this.recoveredFromOutsideToHandThisTurn = false;
+            this.cannotPlayHandThisTurn = false;
             this.isSoloTestMode = false;
             this.soloTestBypass = false;
         }
 
-        // Fix #6: 匯出我方場上所有角色的關鍵字徽章，讓對手端能 100% 同步看到
+        isCardSilenced(cardEl) {
+            if (!cardEl) return false;
+            const rt = this.getRuntime(cardEl);
+            if (rt && (rt.silenced || rt.tempKeywords?.SILENCE || rt.persistentKeywords?.SILENCE)) return true;
+            const slot = cardEl.parentElement;
+            if (slot && slot.id && slot.id.startsWith('opp-') && this.oppSyncedProtections?.[slot.id]?.silenced) return true;
+            return false;
+        }
+
+        getCardProtections(cardEl) {
+            const out = {
+                untargetableBy: [],
+                targetTaxAp: 0,
+                targetTaxDiscard: 0,
+                targetTaxRestFrontMinBp: 0,
+                immuneLeave: false,
+                immuneRetire: false,
+                immuneBpMinus: false,
+                immuneRemove: false,
+                immuneBounce: false,
+                immuneOppMove: false,
+                silenced: false
+            };
+            if (!cardEl) return out;
+            const rt = this.getRuntime(cardEl);
+            if (rt && (rt.silenced || rt.tempKeywords?.SILENCE || rt.persistentKeywords?.SILENCE)) {
+                out.silenced = true;
+                return out;
+            }
+            const v3View = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, cardEl) : null;
+            const script = this.getCardScript(cardEl);
+            const sp = (script && typeof script.getProtections === 'function') ? (script.getProtections(this, cardEl) || {}) : {};
+            const sources = new Set();
+            if (rt?.tempKeywords?.UNTARGETABLE_BY_OPP || rt?.persistentKeywords?.UNTARGETABLE_BY_OPP || sp.untargetableByOpp) {
+                sources.add('ALL');
+            }
+            if (Array.isArray(rt?.tempKeywords?.UNTARGETABLE_BY)) rt.tempKeywords.UNTARGETABLE_BY.forEach(s => sources.add(s));
+            if (Array.isArray(rt?.persistentKeywords?.UNTARGETABLE_BY)) rt.persistentKeywords.UNTARGETABLE_BY.forEach(s => sources.add(s));
+            if (Array.isArray(sp.untargetableBy)) sp.untargetableBy.forEach(s => sources.add(s));
+            if (v3View?.untargetableByOpp) {
+                if (Array.isArray(v3View.untargetableSources) && v3View.untargetableSources.length > 0) {
+                    v3View.untargetableSources.forEach(s => sources.add(s));
+                } else {
+                    sources.add('ALL');
+                }
+            }
+            // 我方前線/場上友軍光環（如 SMD-1-024、BCV-1-084、KJ8-1-023、SAO-2-064、GMR-1-049、MMM-1-036）
+            const cardDef = this.getCardDef(cardEl);
+            const cardTraits = Array.isArray(cardDef?.traits) ? cardDef.traits : [];
+            const cardName = cardDef?.name || '';
+            const myFieldPrefix = cardEl.closest?.('#opp-board') ? '#opp' : '#my';
+            this.getSlotTopCards(`${myFieldPrefix}-front-line .slot, ${myFieldPrefix}-energy-line .slot`).forEach(ally => {
+                if (this.isCardSilenced(ally)) return;
+                const allyScr = this.getCardScript(ally);
+                if (allyScr && typeof allyScr.getAllyProtections === 'function') {
+                    const ap = allyScr.getAllyProtections(this, ally, cardEl, cardDef, cardTraits, cardName);
+                    if (ap) {
+                        if (ap.untargetableByOpp) sources.add('ALL');
+                        if (Array.isArray(ap.untargetableBy)) ap.untargetableBy.forEach(s => sources.add(s));
+                        if (ap.targetTaxAp) out.targetTaxAp = Math.max(out.targetTaxAp, ap.targetTaxAp);
+                        if (ap.targetTaxDiscard) out.targetTaxDiscard = Math.max(out.targetTaxDiscard, ap.targetTaxDiscard);
+                        if (ap.targetTaxRestFrontMinBp) out.targetTaxRestFrontMinBp = Math.max(out.targetTaxRestFrontMinBp, ap.targetTaxRestFrontMinBp);
+                        if (ap.immuneLeave) out.immuneLeave = true;
+                        if (ap.immuneRetire) out.immuneRetire = true;
+                        if (ap.immuneBpMinus) out.immuneBpMinus = true;
+                        if (ap.immuneRemove) out.immuneRemove = true;
+                        if (ap.immuneBounce) out.immuneBounce = true;
+                        if (ap.immuneOppMove) out.immuneOppMove = true;
+                    }
+                }
+            });
+            out.untargetableBy = Array.from(sources);
+            out.targetTaxAp = Math.max(out.targetTaxAp, v3View?.targetTaxAp || 0, rt?.tempKeywords?.TARGET_TAX_AP || 0, rt?.persistentKeywords?.TARGET_TAX_AP || 0, sp.targetTaxAp || 0);
+            out.targetTaxDiscard = Math.max(out.targetTaxDiscard, rt?.tempKeywords?.TARGET_TAX_DISCARD || 0, rt?.persistentKeywords?.TARGET_TAX_DISCARD || 0, sp.targetTaxDiscard || 0);
+            out.targetTaxRestFrontMinBp = Math.max(out.targetTaxRestFrontMinBp, rt?.tempKeywords?.TARGET_TAX_REST_FRONT_MIN_BP || 0, rt?.persistentKeywords?.TARGET_TAX_REST_FRONT_MIN_BP || 0, sp.targetTaxRestFrontMinBp || 0);
+            out.immuneLeave = !!(out.immuneLeave || v3View?.immuneToOppLeave || rt?.tempKeywords?.IMMUNE_TO_OPP_LEAVE || rt?.persistentKeywords?.IMMUNE_TO_OPP_LEAVE || sp.immuneLeave);
+            out.immuneRetire = !!(out.immuneRetire || v3View?.immuneToOppRetire || rt?.tempKeywords?.IMMUNE_TO_OPP_RETIRE || rt?.persistentKeywords?.IMMUNE_TO_OPP_RETIRE || sp.immuneRetire);
+            out.immuneBpMinus = !!(out.immuneBpMinus || v3View?.immuneToBpMinus || rt?.tempKeywords?.IMMUNE_TO_BP_MINUS || rt?.persistentKeywords?.IMMUNE_TO_BP_MINUS || sp.immuneBpMinus);
+            out.immuneRemove = !!(out.immuneRemove || rt?.tempKeywords?.IMMUNE_REMOVE || rt?.persistentKeywords?.IMMUNE_REMOVE || sp.immuneRemove);
+            out.immuneBounce = !!(out.immuneBounce || rt?.tempKeywords?.IMMUNE_BOUNCE || rt?.persistentKeywords?.IMMUNE_BOUNCE || sp.immuneBounce);
+            out.immuneOppMove = !!(out.immuneOppMove || rt?.tempKeywords?.IMMUNE_OPP_MOVE || rt?.persistentKeywords?.IMMUNE_OPP_MOVE || sp.immuneOppMove);
+            return out;
+        }
+
+        isOppCardUntargetable(oppCardEl, sourceCardEl = null, isTrigger = false) {
+            if (!oppCardEl) return false;
+            const slot = oppCardEl.parentElement;
+            const synced = (slot && slot.id && this.oppSyncedProtections) ? this.oppSyncedProtections[slot.id] : null;
+            const localProt = this.getCardProtections(oppCardEl);
+            const allSources = new Set([...(synced?.untargetableBy || []), ...(localProt?.untargetableBy || [])]);
+            if (allSources.size === 0) return false;
+            if (allSources.has('ALL')) return true;
+            const srcDef = sourceCardEl ? this.getCardDef(sourceCardEl) : null;
+            const srcKind = isTrigger ? 'TRIGGER' : (srcDef?.type === 'EVENT' ? 'EVENT_FROM_HAND' : (srcDef?.type || 'CHARACTER'));
+            if (allSources.has(srcKind)) return true;
+            if (srcKind === 'EVENT_FROM_HAND' && allSources.has('EVENT')) return true;
+            if ((srcKind === 'CHARACTER' || srcKind === 'EVENT_FROM_HAND') && allSources.has('CHARACTER_OR_EVENT')) return true;
+            return false;
+        }
+
+        getOppCardTargetTaxDetails(oppCardEl) {
+            if (!oppCardEl) return { ap: 0, discard: 0, restFrontMinBp: 0 };
+            const slot = oppCardEl.parentElement;
+            const synced = (slot && slot.id && this.oppSyncedProtections) ? this.oppSyncedProtections[slot.id] : null;
+            const localProt = this.getCardProtections(oppCardEl);
+            return {
+                ap: Math.max(synced?.targetTaxAp || 0, localProt?.targetTaxAp || 0),
+                discard: Math.max(synced?.targetTaxDiscard || 0, localProt?.targetTaxDiscard || 0),
+                restFrontMinBp: Math.max(synced?.targetTaxRestFrontMinBp || 0, localProt?.targetTaxRestFrontMinBp || 0)
+            };
+        }
+
+        getOppCardTargetTax(oppCardEl) {
+            return this.getOppCardTargetTaxDetails(oppCardEl).ap;
+        }
+
+        // C2: 統一結算選取對手角色時之額外選取稅（AP / 棄手牌 / 橫置前線 BP>=N）
+        enforceOppTargetTaxes(selectedCards, onPaid, onFailed) {
+            const list = Array.isArray(selectedCards) ? selectedCards : [];
+            if (list.length === 0) { if (onPaid) onPaid(); return; }
+            let totalAp = 0, totalDiscard = 0, restMinBp = 0;
+            list.forEach(tc => {
+                const det = this.getOppCardTargetTaxDetails(tc);
+                totalAp += det.ap;
+                totalDiscard += det.discard;
+                if (det.restFrontMinBp > 0) restMinBp = Math.max(restMinBp, det.restFrontMinBp);
+            });
+            if (totalAp > 0 && this.getActiveApCards().length < totalAp) {
+                showSysMsg(`AP 不足（選取目標需額外支付 ${totalAp} AP），無法選取該目標！`);
+                if (onFailed) onFailed();
+                return;
+            }
+            const handCards = Array.from(document.querySelectorAll('#my-hand-area .card'));
+            if (totalDiscard > 0 && handCards.length < totalDiscard) {
+                showSysMsg(`手牌不足（選取目標需額外棄置 ${totalDiscard} 張手牌），無法選取該目標！`);
+                if (onFailed) onFailed();
+                return;
+            }
+            const restCands = restMinBp > 0 ? this.getSlotTopCards('#my-front-line .slot').filter(c => !c.classList.contains('rest') && this.getEffectiveCardBp(c) >= restMinBp) : [];
+            if (restMinBp > 0 && restCands.length === 0) {
+                showSysMsg(`前線沒有活動的 BP ${restMinBp} 以上角色可供橫置作為選取代價！`);
+                if (onFailed) onFailed();
+                return;
+            }
+            if (totalAp > 0) {
+                this.payAp(totalAp);
+                showSysMsg(`已支付選取稅額外 ${totalAp} AP！`);
+            }
+            const payRestTax = () => {
+                if (restMinBp <= 0) { if (onPaid) onPaid(); return; }
+                this.promptModal({
+                    title: `選取稅：橫置我方前線 BP ${restMinBp}+ 角色`,
+                    desc: `選取該對手角色需額外將 1 張我方前線活動的 BP ${restMinBp} 以上角色轉為休息：`,
+                    cards: restCands,
+                    selectCount: 1,
+                    upTo: false,
+                    onConfirm: (sel) => {
+                        if (sel.length === 0) { if (onFailed) onFailed(); return; }
+                        sel[0].classList.add('rest');
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                        if (onPaid) onPaid();
+                    }
+                });
+            };
+            if (totalDiscard > 0) {
+                this.promptModal({
+                    title: `選取稅：棄置 ${totalDiscard} 張手牌`,
+                    desc: `選取該對手角色需額外將 ${totalDiscard} 張手牌置於場外：`,
+                    cards: handCards,
+                    selectCount: totalDiscard,
+                    upTo: false,
+                    onConfirm: (sel) => {
+                        if (sel.length < totalDiscard) { if (onFailed) onFailed(); return; }
+                        const out = document.getElementById('my-outside-area');
+                        sel.forEach(c => this.moveCardToZone(c, out));
+                        payRestTax();
+                    }
+                });
+                return;
+            }
+            payRestTax();
+        }
+
+        hasFreeExtraDrawAura() {
+            return this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').some(c => {
+                if (this.isCardSilenced(c)) return false;
+                const sc = this.getCardScript(c);
+                if (sc && typeof sc.hasFreeExtraDraw === 'function' && sc.hasFreeExtraDraw(this, c)) return true;
+                if (window.UAV3Bridge && window.UAV3Bridge.evalContinuousView(this, c).freeExtraDraw) return true;
+                return false;
+            });
+        }
+
+        getEffectiveDeckRequiredEnergy(def) {
+            if (!def) return { color: 'NONE', count: 0 };
+            const base = def.requiredEnergy || { color: 'NONE', count: 0 };
+            let res = { color: base.color || 'NONE', count: base.count || 0 };
+            const sc = this.getCardScriptById(def.id);
+            if (sc && typeof sc.getDeckRequiredEnergy === 'function') {
+                res = sc.getDeckRequiredEnergy(this, def) || res;
+            } else if (window.UAV3Bridge) {
+                const ir = window.UAV3Bridge.getV3IR(this, def);
+                if (ir && ir.deckRequiredEnergy) res = { ...ir.deckRequiredEnergy };
+            }
+            // C5: 場上光環減免牌組卡片必要能源（如 EX16BT/MMM-2-017 巴マミ）
+            let disc = 0;
+            this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').forEach(ally => {
+                if (this.isCardSilenced(ally)) return;
+                const aScr = this.getCardScript(ally);
+                if (aScr && typeof aScr.getDeckEnergyDiscount === 'function') {
+                    disc += (aScr.getDeckEnergyDiscount(this, ally, def) || 0);
+                }
+            });
+            if (disc > 0) res = { color: res.color, count: Math.max(0, (res.count || 0) - disc) };
+            return res;
+        }
+
+        // C1: 檢查是否允許從移除區直接使用指定卡片（如 UA31BT/MMM-1-002 アルティメットまどか）
+        canPlayCardFromRemove(cardEl, def) {
+            if (!cardEl || !def) return false;
+            return this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').some(ally => {
+                if (this.isCardSilenced(ally)) return false;
+                const aScr = this.getCardScript(ally);
+                return !!(aScr && typeof aScr.canPlayFromRemove === 'function' && aScr.canPlayFromRemove(this, ally, cardEl, def));
+            });
+        }
+
+        // C1: 統一記錄角色登場（供特徵種類數、GET 觸發、場外／移除登場、友軍登場監聽）
+        recordCardEntered(cardEl, def, fromZoneId = '') {
+            if (!def) return;
+            const rt = cardEl ? this.getRuntime(cardEl) : null;
+            if (fromZoneId === 'my-outside-area') this.enteredFromOutsideThisTurn = true;
+            if (fromZoneId === 'my-remove-area' || rt?.enteredFromRemove) this.enteredFromRemoveThisTurn = true;
+            if (def.type === 'CHARACTER') {
+                if (def.name) this.enteredCharNamesThisTurn.add(def.name);
+                this.enteredCharsWithTraitsThisTurn = this.enteredCharsWithTraitsThisTurn || [];
+                this.enteredCharsWithTraitsThisTurn.push({ name: def.name || '', traits: Array.isArray(def.traits) ? def.traits : [] });
+                if (def.compiledRules?.trigger?.type === 'GET' || (def.triggerText || '').includes('[ゲット]')) {
+                    this.enteredGetTriggerCharThisTurn = true;
+                }
+                this.dispatchFieldTiming('ON_ALLY_PLAY', 'onAllyPlay', null, { playedCardEl: cardEl, playedDef: def });
+            }
+        }
+
+        recordUsedEvent(def) {
+            this.usedEventThisTurn = true;
+            this.usedEventCountThisTurn = (this.usedEventCountThisTurn || 0) + 1;
+            if (def?.name) {
+                this.usedEventNamesThisTurn = this.usedEventNamesThisTurn || new Set();
+                this.usedEventNamesThisTurn.add(def.name);
+            }
+            if (def && Array.isArray(def.traits)) {
+                this.usedEventTraitsThisTurn = this.usedEventTraitsThisTurn || new Set();
+                def.traits.forEach(t => this.usedEventTraitsThisTurn.add(t));
+            }
+        }
+
+        recordDeckReveal(cardEl) {
+            if (!cardEl) return;
+            const def = this.getCardDef(cardEl);
+            if (!def) return;
+            const effEn = this.getEffectiveDeckRequiredEnergy(def);
+            if ((effEn?.count || 0) >= 5) this.revealedMinEnergy5ThisTurn = true;
+            const sc = this.getCardScript(cardEl);
+            if (sc && typeof sc.onDeckRevealed === 'function') {
+                sc.onDeckRevealed(this, cardEl);
+            }
+        }
+
+        recordRestedByMyCharEffect(cardEl) {
+            if (!cardEl || cardEl.classList.contains('rest')) return;
+            cardEl.classList.add('rest');
+            const rt = this.getRuntime(cardEl);
+            if (rt) {
+                rt.restedByOwnEffectThisTurn = true;
+                rt.restedFromActiveThisTurn = true;
+            }
+            const sc = this.getCardScript(cardEl);
+            if (!this.isCardSilenced(cardEl) && sc && typeof sc.onRestedByMyCharEffect === 'function') {
+                sc.onRestedByMyCharEffect(this, cardEl);
+            }
+            this.updateEnergyHUD();
+            broadcastMyState();
+        }
+
+        consumeBpRangeBonus() {
+            const b = this.nextBpRangeBonus || 0;
+            if (b > 0) this.nextBpRangeBonus = 0;
+            return b;
+        }
+
+        // Fix #6: 匯出我方場上所有角色的關鍵字徽章、有效 BP 與保護狀態（B6/B8/C2），讓對手端 100% 同步
         exportMyKeywordBadgesMap() {
             const map = {};
             if (!this.enabled) return map;
             const effBpMap = {};
+            const protMap = {};
             document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                 const topCard = this.getTopCardInSlot(slot);
                 if (!topCard || topCard.classList.contains('is-flipped')) return;
                 const badges = this.computeBadgesForCard(topCard);
                 if (badges.length > 0) map[slot.id] = badges;
                 effBpMap[slot.id] = this.getEffectiveCardBp(topCard);
+                const prot = this.getCardProtections(topCard);
+                if (prot.untargetableBy.length > 0 || prot.targetTaxAp > 0 || prot.targetTaxDiscard > 0 || prot.targetTaxRestFrontMinBp > 0 || prot.immuneLeave || prot.immuneRetire || prot.immuneBpMinus || prot.immuneRemove || prot.immuneBounce || prot.immuneOppMove || prot.silenced) {
+                    protMap[slot.id] = prot;
+                }
             });
             map.__effBp = effBpMap;
+            map.__protections = protMap;
             return map;
         }
 
         applyOpponentKeywordBadgesMap(kwStates) {
             this.oppSyncedKeywords = {};
             this.oppSyncedEffectiveBp = {};
+            this.oppSyncedProtections = {};
             if (!kwStates || typeof kwStates !== 'object') return;
             for (const [mySlotId, badges] of Object.entries(kwStates)) {
                 if (mySlotId === '__effBp' && badges && typeof badges === 'object') {
                     for (const [sId, bpVal] of Object.entries(badges)) {
                         this.oppSyncedEffectiveBp[sId.replace('my-', 'opp-')] = bpVal;
+                    }
+                    continue;
+                }
+                if (mySlotId === '__protections' && badges && typeof badges === 'object') {
+                    for (const [sId, protVal] of Object.entries(badges)) {
+                        this.oppSyncedProtections[sId.replace('my-', 'opp-')] = protVal;
                     }
                     continue;
                 }
@@ -90,6 +429,9 @@ constructor() {
             const def = this.getCardDef(cardEl);
             if (!def || def.type !== 'CHARACTER') return [];
             const rt = this.getRuntime(cardEl);
+            if (this.isCardSilenced(cardEl)) {
+                return [{ text: '效果無效', bg: '#7f8c8d' }];
+            }
             const innate = this.getInnateStaticKeywords(def);
             const v3View = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, cardEl) : null;
             const badges = [];
@@ -97,16 +439,24 @@ constructor() {
             const impactVal = this.getCardImpactValue(cardEl);
             if (impactVal > 0) badges.push({ text: `衝擊(${impactVal})`, bg: '#c0392b' });
 
-            const hasSnipe = innate.snipe || !!(v3View?.snipe) || !!(rt?.tempKeywords?.SNIPE);
+            const hasSnipe = innate.snipe || !!(v3View?.snipe) || !!(rt?.tempKeywords?.SNIPE) || !!(rt?.persistentKeywords?.SNIPE);
             if (hasSnipe) badges.push({ text: '狙擊', bg: '#8e44ad' });
 
-            const hasDoubleBlock = innate.doubleBlock || !!(v3View?.doubleBlock) || !!(rt?.tempKeywords?.DOUBLE_BLOCK);
+            const hasDoubleBlock = innate.doubleBlock || !!(v3View?.doubleBlock) || !!(rt?.tempKeywords?.DOUBLE_BLOCK) || !!(rt?.persistentKeywords?.DOUBLE_BLOCK);
             if (hasDoubleBlock) badges.push({ text: '2回阻擋', bg: '#2980b9' });
 
-            const hasDoubleAttack = innate.doubleAttack || !!(v3View?.doubleAttack) || !!(rt?.tempKeywords?.DOUBLE_ATTACK);
+            const hasDoubleAttack = innate.doubleAttack || !!(v3View?.doubleAttack) || !!(rt?.tempKeywords?.DOUBLE_ATTACK) || !!(rt?.persistentKeywords?.DOUBLE_ATTACK);
             if (hasDoubleAttack) badges.push({ text: '2回攻擊', bg: '#d35400' });
 
-            if (innate.impactNullify || v3View?.impactNullify || rt?.tempKeywords?.IMPACT_NULLIFY) badges.push({ text: '衝擊無效', bg: '#2c3e50' });
+            if (innate.impactNullify || v3View?.impactNullify || rt?.tempKeywords?.IMPACT_NULLIFY || rt?.persistentKeywords?.IMPACT_NULLIFY) badges.push({ text: '衝擊無效', bg: '#2c3e50' });
+            if (v3View?.mustBlock || rt?.tempKeywords?.MUST_BLOCK || rt?.persistentKeywords?.MUST_BLOCK) badges.push({ text: '強制防禦', bg: '#c0392b' });
+
+            const prot = this.getCardProtections(cardEl);
+            if (prot.untargetableBy.length > 0) badges.push({ text: '不可選取', bg: '#34495e' });
+            if (prot.targetTaxAp > 0) badges.push({ text: `選取+${prot.targetTaxAp}AP`, bg: '#8e44ad' });
+            if (rt?.tempKeywords?.CANNOT_MOVE || rt?.persistentKeywords?.CANNOT_MOVE || v3View?.cannotMove) badges.push({ text: '無法移動', bg: '#7f8c8d' });
+            if (rt?.tempKeywords?.CANNOT_ATTACK || rt?.persistentKeywords?.CANNOT_ATTACK || v3View?.cannotAttack) badges.push({ text: '無法攻擊', bg: '#7f8c8d' });
+            if (rt?.tempKeywords?.CANNOT_BLOCK || rt?.persistentKeywords?.CANNOT_BLOCK || v3View?.cannotBlock) badges.push({ text: '無法防禦', bg: '#7f8c8d' });
 
             const effUnbMinCands = [innate.unblockableMinBp, v3View?.unblockableMinBp, rt?.tempKeywords?.UNBLOCKABLE_MIN_BP, rt?.persistentKeywords?.UNBLOCKABLE_MIN_BP].filter(v => v && v > 0);
             const effUnbMin = effUnbMinCands.length > 0 ? Math.min(...effUnbMinCands) : 0;
@@ -217,16 +567,37 @@ constructor() {
             if (def.type === 'EVENT') return true;
             if (def.effectText && def.effectText.includes('このカードは全ての場所でイベントカードとしても扱う')) return true;
             if (window.UAV3Bridge) {
-                const ir = window.UAV3Bridge.getV3IR(def);
+                const ir = window.UAV3Bridge.getV3IR(this, def);
                 if (ir && Array.isArray(ir.treatAsTypes) && ir.treatAsTypes.includes('EVENT')) return true;
             }
-            // 例：真紀真在自己前線時，〈マキマ〉以外的自己紫角色在所有場所皆視為事件卡
-            if (def.type === 'CHARACTER' && def.color === 'PURPLE' && !(def.name || '').includes('マキマ')) {
-                const hasFrontMakima = this.getSlotTopCards('#my-front-line .slot').some(c => {
-                    const bid = this.getBaseCardId(c.dataset?.cardId);
-                    return bid === 'UA53BT/CSM-1-022' || bid === 'UA53BT/CSM-1-024';
-                });
-                if (hasFrontMakima) return true;
+            const matchRule = (f) => {
+                if (!f) return true;
+                if (f.type && def.type !== f.type) return false;
+                if (f.color && def.color !== f.color) return false;
+                if (f.nameIncludes && !(def.name || '').includes(f.nameIncludes)) return false;
+                if (f.excludeName && (def.name || '').includes(f.excludeName)) return false;
+                if (f.traitIncludes && !(Array.isArray(def.traits) && def.traits.some(t => t.includes(f.traitIncludes)))) return false;
+                return true;
+            };
+            // B5: 本回合臨時賦予的全區域「視為事件卡」規則（如 CSM-1-037 約會）
+            for (const rule of (this.tempTreatAsTypeRules || [])) {
+                if (Array.isArray(rule.treatAsTypes) && rule.treatAsTypes.includes('EVENT') && matchRule(rule.filter)) {
+                    return true;
+                }
+            }
+            // B5: 場上角色常駐光環 grantTreatAsTypesToCards（如 CSM-1-022 / CSM-1-024 真紀真）
+            const fieldCards = this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot');
+            for (const c of fieldCards) {
+                if (this.isCardSilenced(c)) continue;
+                const sc = this.getCardScript(c);
+                if (sc && typeof sc.grantsTreatAsEvent === 'function' && sc.grantsTreatAsEvent(this, c, def)) return true;
+                if (window.UAV3Bridge) {
+                    const v3v = window.UAV3Bridge.evalContinuousView(this, c);
+                    const gList = Array.isArray(v3v?.grantTreatAsTypesToCards) ? v3v.grantTreatAsTypesToCards : [];
+                    for (const g of gList) {
+                        if (Array.isArray(g.treatAsTypes) && g.treatAsTypes.includes('EVENT') && matchRule(g.filter)) return true;
+                    }
+                }
             }
             return false;
         }
@@ -239,7 +610,16 @@ constructor() {
                     cnt++;
                 }
             });
-            return cnt;
+            // C5: 場上「場外事件數量視為多 N 張」不重複光環（如 EX16BT/MMM-2-007 巴マミ +1）
+            let bonus = 0;
+            this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').forEach(ally => {
+                if (this.isCardSilenced(ally)) return;
+                const aScr = this.getCardScript(ally);
+                if (aScr && typeof aScr.getOutsideEventCountBonus === 'function') {
+                    bonus = Math.max(bonus, aScr.getOutsideEventCountBonus(this, ally) || 0);
+                }
+            });
+            return cnt + bonus;
         }
 
         hasOppLoweredBpChar() {
@@ -250,18 +630,18 @@ constructor() {
             });
         }
 
-        getEffectiveApCost(cardDef) {
+        getEffectiveApCost(cardDef, opts = {}) {
             let cost = cardDef?.apCost !== undefined ? cardDef.apCost : 1;
             if (!cardDef) return cost;
             const script = this.getCardScriptById(cardDef.id);
             if (script && typeof script.getApDiscount === 'function') {
-                cost = Math.max(0, cost - (script.getApDiscount(this, cardDef) || 0));
+                cost = Math.max(0, cost - (script.getApDiscount(this, cardDef, opts) || 0));
             } else if (window.UAV3Bridge) {
                 cost = Math.max(0, cost - window.UAV3Bridge.getHandApDiscount(this, cardDef));
             }
             if (!this.pendingApDiscounts || this.pendingApDiscounts.length === 0) return cost;
             for (const disc of this.pendingApDiscounts) {
-                if (disc.matchFn && disc.matchFn(cardDef)) {
+                if (disc.matchFn && disc.matchFn(cardDef, opts)) {
                     cost = Math.max(0, cost - (disc.amount || 1));
                     break;
                 }
@@ -269,15 +649,19 @@ constructor() {
             return cost;
         }
 
-        payApForCard(cardDef) {
+        payApForCard(cardDef, opts = {}) {
             if (this.isSoloTestMode && this.soloTestBypass) return true;
             let cost = cardDef?.apCost !== undefined ? cardDef.apCost : 1;
             if (cardDef) {
                 const script = this.getCardScriptById(cardDef.id);
                 if (script && typeof script.getApDiscount === 'function') {
-                    const sd = script.getApDiscount(this, cardDef) || 0;
+                    const sd = script.getApDiscount(this, cardDef, opts) || 0;
                     if (sd > 0) {
                         cost = Math.max(0, cost - sd);
+                        if (opts.isRaid && cost === 0 && cardDef.name) {
+                            this.usedFreeRaidNamesThisTurn = this.usedFreeRaidNamesThisTurn || new Set();
+                            this.usedFreeRaidNamesThisTurn.add(cardDef.name);
+                        }
                         showSysMsg(`已套用卡片常駐 AP 減免（-${sd}），實際支付 ${cost} AP！`);
                     }
                 } else if (window.UAV3Bridge) {
@@ -289,7 +673,7 @@ constructor() {
                 }
             }
             if (cardDef && this.pendingApDiscounts && this.pendingApDiscounts.length > 0) {
-                const idx = this.pendingApDiscounts.findIndex(d => d.matchFn && d.matchFn(cardDef));
+                const idx = this.pendingApDiscounts.findIndex(d => d.matchFn && d.matchFn(cardDef, opts));
                 if (idx !== -1) {
                     const disc = this.pendingApDiscounts.splice(idx, 1)[0];
                     cost = Math.max(0, cost - (disc.amount || 1));
@@ -333,11 +717,44 @@ constructor() {
             this._queuedOpponentAttacks = [];
             this.oppSyncedKeywords = {};
             this.oppSyncedEffectiveBp = {};
+            this.oppSyncedProtections = {};
             this.triggerActivatedThisTurn = false;
             this.triggeredThisTurn = false;
+            this.oppTriggeredThisTurn = false;
             this.oppFrontRetiredThisTurn = false;
             this.sakamotoHouseRuleActive = false;
+            this.retiredCharNamesThisTurn = [];
+            this.tempTreatAsTypeRules = [];
+            this.targetTaxes = [];
+            this.usedNamedBranches = new Set();
+            this.v3DelayedTriggers = [];
+            this.oppNextTurnMoveRule = null;
+            this.myPendingMoveRule = null;
+            this.myCurrentTurnMoveRule = null;
+            this.currentBlockedTriggers = [];
+            this.specialWinner = null;
+            this.winReason = '';
             this.currentAttackInfo = null;
+            this.drawCountThisTurn = 0;
+            this.discardedHandThisTurn = false;
+            this.oppDiscardedHandThisTurn = false;
+            this.enteredFromOutsideThisTurn = false;
+            this.enteredFromRemoveThisTurn = false;
+            this.enteredGetTriggerCharThisTurn = false;
+            this.enteredCharsWithTraitsThisTurn = [];
+            this.usedEventTraitsThisTurn = new Set();
+            this.tookLifeToHandThisTurn = false;
+            this.revealedMinEnergy5ThisTurn = false;
+            this.dealtPlayerDamageThisTurn = false;
+            this.nextBpRangeBonus = 0;
+            this.replaceOppDrawWithSelf = false;
+            this.usedFreeRaidNamesThisTurn = new Set();
+            this.pendingMainApFree = [];
+            this.retiredFieldThisTurn = false;
+            this.usedEventNamesThisTurn = new Set();
+            this.attackedCharNamesThisTurn = new Set();
+            this.recoveredFromOutsideToHandThisTurn = false;
+            this.cannotPlayHandThisTurn = false;
             this.cardRuntime.clear();
             this.deckDominantColor = null;
             this.resolvedDefCache.clear();
@@ -536,6 +953,11 @@ copyBugReportToClipboard(overrideCardEl = null) {
             if (!this.cardRuntime.has(netId)) {
                 this.cardRuntime.set(netId, {
                     enteredThisTurn: false,
+                    enteredByEffect: false,
+                    enteredByCharEffect: false,
+                    enteredFromRemove: false,
+                    movedThisTurn: false,
+                    movedOutsideMovePhaseThisTurn: false,
                     isRaided: false,
                     usedOncePerTurn: false,
                     attackCountThisTurn: 0,
@@ -549,7 +971,9 @@ copyBugReportToClipboard(overrideCardEl = null) {
                     hadFacedownUnder: false,
                     restedByOwnEffectThisTurn: false,
                     retireAtEndOfMain: false,
-                    frozenNextTurn: false
+                    frozenNextTurn: false,
+                    silenced: false,
+                    cannotBeRaidedThisTurn: false
                 });
             }
             return this.cardRuntime.get(netId);
@@ -2005,6 +2429,16 @@ injectEngineUI() {
 
 
         computeContinuousGeneratedEnergyBonus(cardEl, def, slot, isActive) {
+            if (this.isCardSilenced(cardEl)) return 0;
+            const sc = this.getCardScript(cardEl);
+            const rt = this.getRuntime(cardEl);
+            const raidOk = !sc?.requireRaided || !!rt?.isRaided;
+            if (sc && raidOk && typeof sc.getContinuousEnergyBoost === 'function') {
+                const res = sc.getContinuousEnergyBoost(this, cardEl, slot, isActive);
+                if (typeof res === 'number') return res;
+                if (res && typeof res === 'object') return res.count || res.amount || 0;
+                return 0;
+            }
             const eff = (def?.effectText && def.effectText !== '-') ? def.effectText : '';
             if (!eff || !eff.includes('発生エナジー+')) return 0;
 
@@ -2261,7 +2695,7 @@ injectEngineUI() {
                 }
             }
 
-            const hasFreeExtraDraw = this.getSlotTopCards('#my-front-line .slot').some(c => this.getBaseCardId(c.dataset?.cardId) === 'UA43BT/SMD-1-045');
+            const hasFreeExtraDraw = this.hasFreeExtraDrawAura();
             const showExtraDraw = (this.isMyTurn && this.currentPhase === '起始' && !this.usedExtraDraw && (activeAp >= 1 || hasFreeExtraDraw));
             const extraDrawBtn = document.getElementById('btn-extra-draw');
             if (extraDrawBtn) {
@@ -2324,7 +2758,7 @@ injectEngineUI() {
                         return (d.matchFn && d.matchFn(def)) ? (sum + (d.amount || 1)) : sum;
                     }, 0);
                     let reqCnt = Math.max(0, (def.requiredEnergy?.count || 0) - Math.max(scriptDisc, this.computeAutoEnergyDiscount(def)) - pendingDisc);
-                    const isAllColor = !!(def.allColor || (window.UAV3Bridge && window.UAV3Bridge.getV3IR(def)?.allColor));
+                    const isAllColor = !!(def.allColor || (window.UAV3Bridge && window.UAV3Bridge.getV3IR(this, def)?.allColor));
                     const haveEn = (isAllColor || reqCol === 'NONE' || reqCol === 'ANY') ? (en.ALL || 0) : (en[reqCol] || 0);
                     if (haveEn < reqCnt) return;
 
@@ -2332,7 +2766,7 @@ injectEngineUI() {
                     if (canRaid) {
                         cardEl.classList.add('ua-hint-raidable');
                     } else if (def.type === 'EVENT' || hasEmptySlot) {
-                        const ir = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(def) : null;
+                        const ir = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, def) : null;
                         if (!(ir && ir.raidOnly)) cardEl.classList.add('ua-hint-playable');
                     }
                 });
@@ -2474,11 +2908,44 @@ injectEngineUI() {
             this.usedNamedAbilityThisTurn.clear();
             this.triggerActivatedThisTurn = false;
             this.triggeredThisTurn = false;
+            this.oppTriggeredThisTurn = false;
             this.oppFrontRetiredThisTurn = false;
             this.sakamotoHouseRuleActive = false;
+            this.retiredCharNamesThisTurn = [];
+            this.tempTreatAsTypeRules = [];
+            this.usedNamedBranches = new Set();
+            this.targetTaxes = [];
+            this.v3DelayedTriggers = [];
+            this.myCurrentTurnMoveRule = this.myPendingMoveRule || null;
+            this.myPendingMoveRule = null;
+            this.drawCountThisTurn = 0;
+            this.discardedHandThisTurn = false;
+            this.oppDiscardedHandThisTurn = false;
+            this.enteredFromOutsideThisTurn = false;
+            this.enteredFromRemoveThisTurn = false;
+            this.enteredGetTriggerCharThisTurn = false;
+            this.enteredCharsWithTraitsThisTurn = [];
+            this.usedEventTraitsThisTurn = new Set();
+            this.tookLifeToHandThisTurn = false;
+            this.revealedMinEnergy5ThisTurn = false;
+            this.dealtPlayerDamageThisTurn = false;
+            this.nextBpRangeBonus = 0;
+            this.replaceOppDrawWithSelf = false;
+            this.usedFreeRaidNamesThisTurn = new Set();
+            this.pendingMainApFree = [];
+            this.retiredFieldThisTurn = false;
+            this.usedEventNamesThisTurn = new Set();
+            this.attackedCharNamesThisTurn = new Set();
+            this.recoveredFromOutsideToHandThisTurn = false;
+            this.cannotPlayHandThisTurn = false;
 
             this.cardRuntime.forEach(rt => {
                 rt.enteredThisTurn = false;
+                rt.enteredByEffect = false;
+                rt.enteredByCharEffect = false;
+                rt.enteredFromRemove = false;
+                rt.movedThisTurn = false;
+                rt.movedOutsideMovePhaseThisTurn = false;
                 rt.usedOncePerTurn = false;
                 rt.attackCountThisTurn = 0;
                 rt.blockCountThisTurn = 0;
@@ -2488,6 +2955,9 @@ injectEngineUI() {
                 rt.persistentBp = 0;
                 rt.persistentKeywords = {};
                 rt.restedByOwnEffectThisTurn = false;
+                rt.restedFromActiveThisTurn = false;
+                rt.silenced = false;
+                rt.cannotBeRaidedThisTurn = false;
                 if (rt.usedV3Abilities) rt.usedV3Abilities.clear();
                 rt.v3TempAbilities = [];
             });
@@ -2497,6 +2967,8 @@ injectEngineUI() {
 
             document.querySelectorAll('#my-board .card').forEach(c => {
                 const rt = this.getRuntime(c);
+                const cSc = this.getCardScript(c);
+                if (cSc?.noAutoUnrest && !this.isCardSilenced(c)) return;
                 if (rt && rt.frozenNextTurn) {
                     rt.frozenNextTurn = false;
                     showSysMsg(`️ 【${this.getCardDef(c)?.name || '角色'}】受凍結效果影響，本回合起始階段無法轉為活動！`);
@@ -2526,20 +2998,99 @@ injectEngineUI() {
             const firstPhaseBtn = document.querySelector('.phase-step:first-child');
             if (firstPhaseBtn) window.setPhase(firstPhaseBtn, '起始');
             this.currentPhase = '起始';
-            this.updateEnergyHUD();
-            broadcastMyState();
+            // B2: 派發「自己回合開始時」時機（如 BCV-1-075、CSM-1-056）
+            this.dispatchFieldTiming('ON_TURN_START', 'onTurnStart', () => {
+                this.updateEnergyHUD();
+                broadcastMyState();
+            });
+        }
+
+        dispatchFieldTiming(v3Timing, scriptHook, onComplete = null, extraCtx = null) {
+            const topCards = this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot');
+            const runAt = (idx) => {
+                if (idx >= topCards.length) {
+                    if (onComplete) onComplete();
+                    return;
+                }
+                const c = topCards[idx];
+                if (!c || !c.parentElement || this.isCardSilenced(c)) { runAt(idx + 1); return; }
+                const rt = this.getRuntime(c);
+                const sc = this.getCardScript(c);
+                const raidOk = !sc?.requireRaided || !!rt?.isRaided;
+                const fn = sc ? (
+                    scriptHook === 'onTurnStart' ? sc.onTurnStart
+                    : scriptHook === 'onAttackPhaseStart' ? sc.onAttackPhaseStart
+                    : scriptHook === 'onOppAttackPhaseEnd' ? sc.onOppAttackPhaseEnd
+                    : scriptHook === 'onAllyBattleWin' ? sc.onAllyBattleWin
+                    : scriptHook === 'onAllyAttackEnd' ? sc.onAllyAttackEnd
+                    : scriptHook === 'onOppActivatedMain' ? sc.onOppActivatedMain
+                    : scriptHook === 'onAllyPlay' ? sc.onAllyPlay
+                    : scriptHook === 'onAllyRetired' ? sc.onAllyRetired
+                    : scriptHook === 'onAllyNonPhaseMove' ? sc.onAllyNonPhaseMove
+                    : scriptHook === 'onAllyUnblockedAttack' ? sc.onAllyUnblockedAttack
+                    : scriptHook === 'onNoTriggerLifeToOutside' ? sc.onNoTriggerLifeToOutside
+                    : scriptHook === 'onAllyAttack' ? sc.onAllyAttack
+                    : scriptHook === 'onDrawTriggerLifeToOutside' ? sc.onDrawTriggerLifeToOutside
+                    : sc[scriptHook]
+                ) : null;
+                if (sc && raidOk && typeof fn === 'function') {
+                    let doneCalled = false;
+                    const done = () => { if (doneCalled) return; doneCalled = true; runAt(idx + 1); };
+                    if (fn.length >= 3) {
+                        fn.call(sc, this, c, done, extraCtx);
+                    } else {
+                        fn.call(sc, this, c);
+                        done();
+                    }
+                    return;
+                }
+                if (window.UAV3Bridge) {
+                    let doneCalled = false;
+                    const done = () => { if (doneCalled) return; doneCalled = true; runAt(idx + 1); };
+                    const handled = extraCtx
+                        ? window.UAV3Bridge.tryTriggerV3(this, c, v3Timing, extraCtx, done)
+                        : window.UAV3Bridge.tryTriggerV3(this, c, v3Timing, done);
+                    if (handled) return;
+                }
+                runAt(idx + 1);
+            };
+            runAt(0);
+        }
+
+        runDelayedV3Triggers(timing, onComplete = null) {
+            const list = (this.v3DelayedTriggers || []).filter(t => t.timing === timing);
+            this.v3DelayedTriggers = (this.v3DelayedTriggers || []).filter(t => t.timing !== timing);
+            const runAt = (idx) => {
+                if (idx >= list.length) { if (onComplete) onComplete(); return; }
+                const item = list[idx];
+                if (window.UAV3Bridge && Array.isArray(item.steps) && item.steps.length > 0) {
+                    window.UAV3Bridge.runV3Steps(this, item.sourceCardEl, item.steps, { vars: { ...(item.vars || {}) } }, () => runAt(idx + 1));
+                } else {
+                    runAt(idx + 1);
+                }
+            };
+            runAt(0);
+        }
+
+        handleOppAttackPhaseEnd() {
+            this.runDelayedV3Triggers('OPP_ATTACK_PHASE_END', () => {
+                this.dispatchFieldTiming('ON_OPP_ATTACK_PHASE_END', 'onOppAttackPhaseEnd', () => {
+                    this.updateEnergyHUD();
+                    broadcastMyState();
+                });
+            });
         }
 
         executeExtraDraw() {
             if (!this.isMyTurn || this.currentPhase !== '起始' || this.usedExtraDraw) return;
-            const hasFree = this.getSlotTopCards('#my-front-line .slot').some(c => this.getBaseCardId(c.dataset?.cardId) === 'UA43BT/SMD-1-045');
+            const hasFree = this.hasFreeExtraDrawAura();
             if (!hasFree && !this.payAp(1)) {
                 showSysMsg('AP 不足，無法進行額外抽卡！');
                 return;
             }
             this.usedExtraDraw = true;
             this.drawCards(1);
-            sendSystemChat(hasFree ? '[規則引擎] 對手藉由〈大佛〉效果免費進行了「額外抽卡 (0 AP)」。' : '[規則引擎] 對手支付 1 AP 進行了「額外抽卡 (Extra Draw)」。');
+            sendSystemChat(hasFree ? '[規則引擎] 對手藉由場上角色效果免費進行了「額外抽卡 (0 AP)」。' : '[規則引擎] 對手支付 1 AP 進行了「額外抽卡 (Extra Draw)」。');
             this.updateEnergyHUD();
         }
 
@@ -2547,6 +3098,14 @@ injectEngineUI() {
             const oldPhase = this.currentPhase;
             this.currentPhase = newPhase;
             if (!this.enabled) return;
+
+            if (oldPhase !== '戰鬥' && newPhase === '戰鬥') {
+                // B2: 攻擊階段開始時機（如 STG-1-044）
+                this.dispatchFieldTiming('ON_ATTACK_PHASE_START', 'onAttackPhaseStart', () => {
+                    this.updateEnergyHUD();
+                    broadcastMyState();
+                });
+            }
 
             if (oldPhase === '主要' && newPhase !== '主要') {
                 document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
@@ -2560,6 +3119,7 @@ injectEngineUI() {
                         }
                     }
                 });
+                this.runDelayedV3Triggers('MAIN_PHASE_END');
             }
             if (oldPhase === '戰鬥' && newPhase !== '戰鬥') {
                 document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
@@ -2571,6 +3131,7 @@ injectEngineUI() {
                             showSysMsg(`【戰鬥階段結束】${this.getCardDef(topCard)?.name || ''} 返回手牌！`);
                             this.bounceSlotTopCardToHand(slot);
                         }
+                        if (this.isCardSilenced(topCard)) return;
                         const sc = this.getCardScript(topCard);
                         const raidOk = !sc?.requireRaided || !!rt?.isRaided;
                         if (sc && raidOk && typeof sc.onAttackPhaseEnd === 'function') {
@@ -2580,6 +3141,10 @@ injectEngineUI() {
                         }
                     }
                 });
+                this.runDelayedV3Triggers('ATTACK_PHASE_END');
+                if (conn && isConnected) {
+                    conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_ATTACK_PHASE_END' });
+                }
                 if (this.sakamotoHouseRuleActive) {
                     this.sakamotoHouseRuleActive = false;
                     if (!this.oppFrontRetiredThisTurn) {
@@ -2608,7 +3173,7 @@ injectEngineUI() {
             this.onPhaseChanged('結束');
             document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                 const topCard = this.getTopCardInSlot(slot);
-                if (!topCard) return;
+                if (!topCard || this.isCardSilenced(topCard)) return;
                 const rt = this.getRuntime(topCard);
                 const sc = this.getCardScript(topCard);
                 const raidOk = !sc?.requireRaided || !!rt?.isRaided;
@@ -2622,16 +3187,29 @@ injectEngineUI() {
             const handCards = Array.from(document.querySelectorAll('#my-hand-area .card'));
             if (handCards.length > 8) {
                 const excess = handCards.length - 8;
+                // B4: 檢查場上是否有「超額手牌改置場外」替換規則（如 STG-1-011）
+                let excessDest = 'REMOVE';
+                this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').forEach(fc => {
+                    if (this.isCardSilenced(fc)) return;
+                    const fDef = this.getCardDef(fc);
+                    const fIr = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, fDef) : null;
+                    const fSc = this.getCardScript(fc);
+                    if (fIr?.excessDiscardDest === 'OUTSIDE' || (fSc && typeof fSc.getExcessDiscardDest === 'function' && fSc.getExcessDiscardDest(this, fc) === 'OUTSIDE')) {
+                        excessDest = 'OUTSIDE';
+                    }
+                });
+                const destLabel = excessDest === 'OUTSIDE' ? '場外' : '移除區';
+                const destAreaId = excessDest === 'OUTSIDE' ? 'my-outside-area' : 'my-remove-area';
                 this.promptModal({
-                    title: `️ 手牌超過上限 (${handCards.length}/8)`,
-                    desc: `根據官方規則，結束階段手牌有 9 張以上時，請點選 ${excess} 張手牌放置於【移除區】後結束回合。`,
+                    title: `手牌超過上限 (${handCards.length}/8)`,
+                    desc: `結束階段手牌有 9 張以上時，請點選 ${excess} 張手牌放置於【${destLabel}】後結束回合。`,
                     cards: handCards,
                     selectCount: excess,
                     upTo: false,
                     onConfirm: (selectedCards) => {
-                        const removeArea = document.getElementById('my-remove-area');
-                        selectedCards.forEach(c => this.moveCardToZone(c, removeArea));
-                        sendSystemChat(`️ [規則引擎] 對手在結束階段將 ${excess} 張超額手牌放置於移除區。`);
+                        const destArea = document.getElementById(destAreaId);
+                        selectedCards.forEach(c => this.moveCardToZone(c, destArea));
+                        sendSystemChat(`[規則引擎] 對手在結束階段將 ${excess} 張超額手牌放置於${destLabel}。`);
                         this.finalizeEndTurn();
                     }
                 });
@@ -2641,12 +3219,16 @@ injectEngineUI() {
         }
 
         finalizeEndTurn() {
-            // 1. 回合結束時，將未受凍結效果影響的場上角色轉為活動（AP 卡維持休息，待下回合起始階段重置）
+            // 1. 回合結束時，將未受凍結／不可重整效果影響的場上角色轉為活動（AP 卡維持休息，待下回合起始階段重置）
             document.querySelectorAll('#my-front-line .card, #my-energy-line .card').forEach(c => {
                 const rt = this.getRuntime(c);
+                const cSc = this.getCardScript(c);
+                if (cSc?.noAutoUnrest && !this.isCardSilenced(c)) return;
                 if (rt && rt.frozenNextTurn) {
                     rt.frozenNextTurn = false;
-                    showSysMsg(`️ 【${this.getCardDef(c)?.name || '角色'}】受凍結效果影響，無法轉為活動！`);
+                    showSysMsg(`【${this.getCardDef(c)?.name || '角色'}】受凍結效果影響，無法轉為活動！`);
+                } else if (rt && rt.tempKeywords?.NO_END_PHASE_UNREST) {
+                    showSysMsg(`【${this.getCardDef(c)?.name || '角色'}】本回合結束階段無法轉為活動！`);
                 } else {
                     c.classList.remove('rest');
                 }
@@ -2664,9 +3246,19 @@ injectEngineUI() {
                 document.querySelectorAll('#opp-front-line .slot').forEach(slot => updateBpDisplay(slot, 0));
             }
 
+            this.tempTreatAsTypeRules = [];
+            this.myCurrentTurnMoveRule = null;
+            this.nextBpRangeBonus = 0;
+            this.replaceOppDrawWithSelf = false;
+            this.cannotPlayHandThisTurn = false;
+            this.pendingMainApFree = [];
+            this.targetTaxes = (this.targetTaxes || []).filter(t => t.expiresAt === 'NEXT_OWNER_TURN_START');
+            this.v3DelayedTriggers = (this.v3DelayedTriggers || []).filter(t => t.expiresAt === 'NEXT_OWNER_TURN_START');
             this.cardRuntime.forEach(rt => {
                 rt.tempEnergyBoost = [];
                 rt.tempKeywords = {};
+                rt.cannotBeRaidedThisTurn = false;
+                if (!rt.persistentKeywords?.SILENCE) rt.silenced = false;
             });
 
             this.isMyTurn = false;
@@ -2728,7 +3320,7 @@ injectEngineUI() {
             return found;
         }
 
-        checkPlayRequirements(cardDef) {
+        checkPlayRequirements(cardDef, opts = {}) {
             if (!cardDef) return { ok: true };
             if (this.isSoloTestMode && this.soloTestBypass) return { ok: true };
             if (this.isFirstPlayer !== null && !this.isMyTurn) {
@@ -2738,25 +3330,45 @@ injectEngineUI() {
                 return { ok: false, reason: `只能在【主要階段】使用卡片！（請先點選右側「主要階段」）` };
             }
 
+            const script = this.getCardScriptById(cardDef.id);
+            if (this.cannotPlayHandThisTurn && !opts?.fromRemove) {
+                return { ok: false, reason: '本回合受卡片效果限制，無法使用手牌的卡片！' };
+            }
+            if (script?.raidOnly && !opts?.isRaid) {
+                return { ok: false, reason: `【${cardDef.name}】僅能以突襲（レイド）方式登場！` };
+            }
+            if (script && typeof script.canPlayCard === 'function') {
+                const res = script.canPlayCard(this, cardDef, opts);
+                if (res === false) return { ok: false, reason: `【${cardDef.name}】未滿足卡片效果的使用／登場限制！` };
+                if (res && res.ok === false) return { ok: false, reason: res.reason || `【${cardDef.name}】未滿足使用／登場限制！` };
+            }
+
             const activeAp = this.getActiveApCards().length;
-            const costAp = this.getEffectiveApCost(cardDef);
+            const costAp = this.getEffectiveApCost(cardDef, opts);
             if (activeAp < costAp) {
                 return { ok: false, reason: `行動值 (AP) 不足！需要 ${costAp} AP，目前可用 ${activeAp} AP。（提示：點擊 AP 卡可翻面/轉直立）` };
             }
 
             const req = cardDef.requiredEnergy || { color: 'NONE', count: 0 };
-            const script = this.getCardScriptById(cardDef.id);
-            const scriptDiscount = (script && typeof script.getEnergyDiscount === 'function') ? (script.getEnergyDiscount(this, cardDef) || 0) : 0;
+            const scriptDiscount = (script && typeof script.getEnergyDiscount === 'function') ? (script.getEnergyDiscount(this, cardDef, opts) || 0) : 0;
             const autoDiscount = this.computeAutoEnergyDiscount(cardDef);
+            let fieldAuraDiscount = 0;
+            this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').forEach(ally => {
+                if (this.isCardSilenced(ally)) return;
+                const aScr = this.getCardScript(ally);
+                if (aScr && typeof aScr.getHandEnergyDiscount === 'function') {
+                    fieldAuraDiscount += (aScr.getHandEnergyDiscount(this, ally, cardDef, opts) || 0);
+                }
+            });
             const pendingDiscount = (this.pendingEnergyDiscounts || []).reduce((sum, d) => {
                 if (!d || (d.color && req.color && d.color !== req.color)) return sum;
                 return (d.matchFn && d.matchFn(cardDef)) ? (sum + (d.amount || 1)) : sum;
             }, 0);
-            const discount = Math.max(scriptDiscount, autoDiscount) + pendingDiscount;
+            const discount = Math.max(scriptDiscount, autoDiscount) + fieldAuraDiscount + pendingDiscount;
             const neededCount = Math.max(0, req.count - discount);
             if (neededCount > 0 && req.color !== 'NONE') {
                 const myEn = this.calculateMyEnergy();
-                const isAllColor = !!(cardDef.allColor || (window.UAV3Bridge && window.UAV3Bridge.getV3IR(cardDef)?.allColor));
+                const isAllColor = !!(cardDef.allColor || (window.UAV3Bridge && window.UAV3Bridge.getV3IR(this, cardDef)?.allColor));
                 const colorCount = isAllColor ? (myEn.ALL || 0) : (myEn[req.color] || 0);
                 if (colorCount < neededCount) {
                     return {
@@ -2768,7 +3380,7 @@ injectEngineUI() {
             return { ok: true };
         }
 
-        canRaidOntoSlot(raidCardDef, targetSlot) {
+        canRaidOntoSlot(raidCardDef, targetSlot, opts = {}) {
             const raidCond = raidCardDef?.compiledRules?.raidCondition;
             if (!raidCond) return false;
             const baseCard = this.getTopCardInSlot(targetSlot);
@@ -2779,14 +3391,109 @@ injectEngineUI() {
             if (!baseDef || baseDef.type !== 'CHARACTER') return false;
 
             if (baseRt && baseRt.isRaided && targetSlot.querySelectorAll('.card').length > 1) return false;
+            if (baseRt && baseRt.cannotBeRaidedThisTurn) return false;
             if (baseRt && baseRt.anyRaidTargetThisTurn) return true;
 
+            const silenced = this.isCardSilenced(baseCard);
+            if (!silenced) {
+                const baseIr = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, baseDef) : null;
+                const baseView = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, baseCard) : null;
+                const baseScr = this.getCardScript(baseCard);
+                // B1: 通用 Trigger 直接突襲目標旗標（如 UA43BT/SMD-1-058、UAPR/SMD-1-058）
+                if (opts.isTrigger && (baseIr?.canBeRaidedByTrigger || baseView?.canBeRaidedByTrigger || baseScr?.canBeRaidedByTrigger)) {
+                    return true;
+                }
+                // 通用「特定角色可突襲於此卡」（如 UA20BT/BCV-1-072 リーベ：〈アスタ〉可突襲）
+                const extraRaiders = baseIr?.canBeRaidedBy || baseScr?.canBeRaidedBy;
+                if (extraRaiders) {
+                    const list = Array.isArray(extraRaiders) ? extraRaiders : [extraRaiders];
+                    const rName = (raidCardDef.name || '').replace(/\s+/g, '');
+                    if (list.some(spec => {
+                        const tName = typeof spec === 'string' ? spec : spec?.nameIncludes;
+                        return tName && rName.includes(String(tName).replace(/\s+/g, ''));
+                    })) return true;
+                }
+            }
+
+            const baseIr = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, baseDef) : null;
+            const baseNames = [baseDef.name, ...(Array.isArray(baseIr?.aliases) ? baseIr.aliases : []), ...(Array.isArray(baseDef.aliases) ? baseDef.aliases : [])].filter(Boolean);
             if (raidCond.type === 'NAME') {
-                return baseDef.name.replace(/\s+/g, '') === raidCond.target.replace(/\s+/g, '') || baseDef.name.includes(raidCond.target);
+                const want = raidCond.target.replace(/\s+/g, '');
+                return baseNames.some(n => {
+                    const clean = String(n).replace(/\s+/g, '');
+                    return clean === want || clean.includes(want);
+                });
             }
             if (raidCond.type === 'TRAIT') {
                 return Array.isArray(baseDef.traits) && baseDef.traits.includes(raidCond.target);
             }
+            return true;
+        }
+
+        // B3: 統一場上移動原語（保留突襲堆疊與 BP、記錄 movedThisTurn / movedOutsideMovePhaseThisTurn 並觸發 ON_NON_PHASE_MOVE）
+        moveSlotCard(fromSlot, toSlot, { isMovePhase = false } = {}) {
+            if (!fromSlot || !toSlot || fromSlot === toSlot) return false;
+            const cards = Array.from(fromSlot.querySelectorAll('.card'));
+            if (cards.length === 0) return false;
+            const topCard = this.getTopCardInSlot(fromSlot) || cards[cards.length - 1];
+            const rt = this.getRuntime(topCard);
+            const oldTracker = fromSlot.querySelector('.bp-tracker');
+            const oldBp = oldTracker ? (parseInt(oldTracker.dataset.bp, 10) || 0) : 0;
+            const carryBp = oldBp || (rt?.persistentBp || 0);
+            if (oldTracker) updateBpDisplay(fromSlot, 0);
+
+            cards.forEach(c => {
+                toSlot.appendChild(c);
+                c.style.position = 'absolute';
+                c.style.left = '0px';
+                c.style.top = '0px';
+            });
+            if (typeof recalcStacking === 'function') { recalcStacking(fromSlot); recalcStacking(toSlot); }
+            if (toSlot.closest('#my-front-line') && carryBp !== 0) updateBpDisplay(toSlot, carryBp);
+            if (rt) {
+                rt.movedThisTurn = true;
+                if (!isMovePhase) rt.movedOutsideMovePhaseThisTurn = true;
+            }
+            if (!isMovePhase) {
+                this.triggerCardAbilities(topCard, 'ON_NON_PHASE_MOVE');
+                this.dispatchFieldTiming('ON_ALLY_NON_PHASE_MOVE', 'onAllyNonPhaseMove', null, { movedCardEl: topCard });
+            }
+            this.updateEnergyHUD();
+            broadcastMyState();
+            return true;
+        }
+
+        // B3: 統一前後線／雙卡槽換位原語（保留兩側堆疊與 BP 並於非移動階段觸發 ON_NON_PHASE_MOVE）
+        swapSlotCards(slotA, slotB, { isMovePhase = false } = {}) {
+            if (!slotA || !slotB || slotA === slotB) return false;
+            const cardsA = Array.from(slotA.querySelectorAll('.card'));
+            const cardsB = Array.from(slotB.querySelectorAll('.card'));
+            if (cardsA.length === 0 && cardsB.length === 0) return false;
+            const topA = cardsA.length > 0 ? (this.getTopCardInSlot(slotA) || cardsA[cardsA.length - 1]) : null;
+            const topB = cardsB.length > 0 ? (this.getTopCardInSlot(slotB) || cardsB[cardsB.length - 1]) : null;
+            const rtA = topA ? this.getRuntime(topA) : null;
+            const rtB = topB ? this.getRuntime(topB) : null;
+            const tA = slotA.querySelector('.bp-tracker');
+            const tB = slotB.querySelector('.bp-tracker');
+            const bpA = tA ? (parseInt(tA.dataset.bp, 10) || 0) : (rtA?.persistentBp || 0);
+            const bpB = tB ? (parseInt(tB.dataset.bp, 10) || 0) : (rtB?.persistentBp || 0);
+            if (tA) updateBpDisplay(slotA, 0);
+            if (tB) updateBpDisplay(slotB, 0);
+
+            cardsA.forEach(c => { slotB.appendChild(c); c.style.position = 'absolute'; c.style.left = '0px'; c.style.top = '0px'; });
+            cardsB.forEach(c => { slotA.appendChild(c); c.style.position = 'absolute'; c.style.left = '0px'; c.style.top = '0px'; });
+            if (typeof recalcStacking === 'function') { recalcStacking(slotA); recalcStacking(slotB); }
+            if (slotB.closest('#my-front-line') && bpA !== 0) updateBpDisplay(slotB, bpA);
+            if (slotA.closest('#my-front-line') && bpB !== 0) updateBpDisplay(slotA, bpB);
+            if (rtA) { rtA.movedThisTurn = true; if (!isMovePhase) rtA.movedOutsideMovePhaseThisTurn = true; }
+            if (rtB) { rtB.movedThisTurn = true; if (!isMovePhase) rtB.movedOutsideMovePhaseThisTurn = true; }
+            if (!isMovePhase) {
+                if (topA) this.triggerCardAbilities(topA, 'ON_NON_PHASE_MOVE');
+                if (topB) this.triggerCardAbilities(topB, 'ON_NON_PHASE_MOVE');
+                this.dispatchFieldTiming('ON_ALLY_NON_PHASE_MOVE', 'onAllyNonPhaseMove', null, { movedCardEl: topA || topB });
+            }
+            this.updateEnergyHUD();
+            broadcastMyState();
             return true;
         }
 
@@ -2798,6 +3505,7 @@ injectEngineUI() {
             }
 
             const fromHand = originalParent && originalParent.id === 'my-hand-area';
+            const fromRemove = originalParent && originalParent.id === 'my-remove-area';
             const fromFront = originalParent && originalParent.closest('#my-front-line');
             const fromEnergy = originalParent && originalParent.closest('#my-energy-line');
             const toFront = dropZone.closest('#my-front-line');
@@ -2813,14 +3521,15 @@ injectEngineUI() {
                 this.updateEnergyHUD();
                 return;
             }
+            const allowRemovePlay = fromRemove && this.canPlayCardFromRemove(mainCard, def);
 
-            // 嚴格競技模式防護：禁止從牌組／場外／生命區／移除區手動拉牌，並禁止非移動階段手動移動場上角色
+            // 嚴格競技模式防護：禁止從牌組／場外／生命區／移除區手動拉牌（允許規則授權之移除區登場），並禁止非移動階段手動移動場上角色
             if (this.strictMode) {
                 const fromRestricted = originalParent && (
                     originalParent.id === 'my-deck-area' ||
                     originalParent.id === 'my-outside-area' ||
                     originalParent.id === 'my-life-area' ||
-                    originalParent.id === 'my-remove-area'
+                    (originalParent.id === 'my-remove-area' && !allowRemovePlay)
                 );
                 if (fromRestricted) {
                     showSysMsg('嚴格競技模式：禁止直接從牌組／場外／生命／移除區手動拉牌');
@@ -2846,16 +3555,40 @@ injectEngineUI() {
                 const moveStack = leftoverUnder.length > 0 ? [...leftoverUnder, ...cards] : cards;
                 const stackTop = moveStack[moveStack.length - 1];
                 const stackDef = this.getCardDef(stackTop) || def;
+                const moveRt = this.getRuntime(stackTop);
+                const moveV3 = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, stackTop) : null;
+                if (moveV3?.cannotMove || moveRt?.tempKeywords?.CANNOT_MOVE || moveRt?.persistentKeywords?.CANNOT_MOVE) {
+                    showSysMsg(`【${stackDef.name}】目前受「無法移動」效果影響！`);
+                    defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
+                    return;
+                }
+                if (this.currentPhase === '移動' && this.myCurrentTurnMoveRule?.forbidEnergyToFront && fromEnergy && toFront) {
+                    showSysMsg('本回合受對手效果限制，移動階段無法從能源線移動至前線！');
+                    defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
+                    return;
+                }
 
                 if (toFront && !fromFront && this.isCardBlockedFromFront(stackTop, stackDef)) {
                     showSysMsg(`【${stackDef.name}】依卡片效果無法移動至前線！`);
                     defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
                     return;
                 }
+                if (toEnergy && !fromEnergy && this.getCardScript(stackTop)?.cannotPlayEnergy) {
+                    showSysMsg(`【${stackDef.name}】依卡片效果無法移動至能源線！`);
+                    defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
+                    return;
+                }
+                const allyGrantsStep = this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').some(ally => {
+                    if (ally === stackTop || this.isCardSilenced(ally)) return false;
+                    const aScr = this.getCardScript(ally);
+                    if (aScr && typeof aScr.grantsStepToOthers === 'function' && aScr.grantsStepToOthers(this, ally, stackTop)) return true;
+                    if (window.UAV3Bridge && window.UAV3Bridge.evalContinuousView(this, ally).grantStepToOthers) return true;
+                    return false;
+                });
+                const hasStep = !!(stackDef.keywords?.includes('ステップ') || stackDef.compiledRules?.staticKeywords?.step || moveV3?.step || moveRt?.tempKeywords?.STEP || moveRt?.persistentKeywords?.STEP || allyGrantsStep || this.myCurrentTurnMoveRule?.allowFrontToEnergy);
                 const existingCards = Array.from(dropZone.querySelectorAll('.card'));
                 if (existingCards.length > 0) {
                     // 目標卡槽已有卡片：若是 [ステップ] 退回能源線則自動互換；否則開啟疊牌／交換選單
-                    const hasStep = stackDef.keywords?.includes('ステップ') || stackDef.compiledRules?.staticKeywords?.step || this.getRuntime(stackTop)?.tempKeywords?.STEP;
                     if (fromFront && toEnergy && hasStep && this.currentPhase === '移動') {
                         const targetTop = this.getTopCardInSlot(dropZone);
                         if (this.getCardDef(targetTop)?.type === 'CHARACTER') {
@@ -2868,6 +3601,9 @@ injectEngineUI() {
                             recalcStacking(originalParent);
                             showSysMsg('發動 [ステップ]：已與能源線的角色互換位置！');
                             defaultFinalizeFn(moveStack, dropZone, 'default', originalParent, endX);
+                            if (moveRt) moveRt.movedThisTurn = true;
+                            const tgtRt = this.getRuntime(targetTop);
+                            if (tgtRt) tgtRt.movedThisTurn = true;
                             this.updateEnergyHUD();
                             return;
                         }
@@ -2876,21 +3612,28 @@ injectEngineUI() {
                     return;
                 }
 
-                if (this.currentPhase !== '移動') {
+                const isMovePhase = (this.currentPhase === '移動');
+                if (!isMovePhase) {
                     showSysMsg(`非移動階段移動：【${stackDef.name}】（視為效果移動）`);
                 } else if (fromFront && toEnergy) {
-                    const hasStep = stackDef.keywords?.includes('ステップ') || stackDef.compiledRules?.staticKeywords?.step || this.getRuntime(stackTop)?.tempKeywords?.STEP;
                     if (!hasStep) {
                         showSysMsg(`【${stackDef.name}】已退回能源線（若非卡片效果，請注意需具備 [ステップ]）`);
                     }
                 }
-                const moveRt = this.getRuntime(stackTop);
                 const oldTracker = originalParent.querySelector('.bp-tracker');
                 const oldBp = oldTracker ? (parseInt(oldTracker.dataset.bp, 10) || 0) : 0;
                 const carryBp = oldBp || (moveRt?.persistentBp || 0);
                 if (oldTracker) updateBpDisplay(originalParent, 0);
                 defaultFinalizeFn(moveStack, dropZone, 'default', originalParent, endX);
                 if (toFront && carryBp !== 0) updateBpDisplay(dropZone, carryBp);
+                if (moveRt) {
+                    moveRt.movedThisTurn = true;
+                    if (!isMovePhase) moveRt.movedOutsideMovePhaseThisTurn = true;
+                }
+                if (!isMovePhase) {
+                    this.triggerCardAbilities(stackTop, 'ON_NON_PHASE_MOVE');
+                    this.dispatchFieldTiming('ON_ALLY_NON_PHASE_MOVE', 'onAllyNonPhaseMove', null, { movedCardEl: stackTop });
+                }
                 this.updateEnergyHUD();
                 return;
             }
@@ -2932,22 +3675,22 @@ injectEngineUI() {
 
             // D. 從非場上區域（手牌／場外／檢索等）覆蓋到已有卡片的場上卡槽：統一跳出「突襲／正表放上／背表放下／正表放下」選單
             if ((toFront || toEnergy) && dropZone.querySelectorAll('.card').length > 0) {
-                this.promptOverlayPlacementMenu(cards, mainCard, def, dropZone, originalParent, endX, defaultFinalizeFn, fromHand);
+                this.promptOverlayPlacementMenu(cards, mainCard, def, dropZone, originalParent, endX, defaultFinalizeFn, fromHand || allowRemovePlay);
                 return;
             }
 
-            // E. 從手牌打出至空白卡槽或場外（事件卡）
-            if (fromHand && (toFront || toEnergy || toOutside)) {
+            // E. 從手牌（或受規則授權之移除區，如 MMM-1-002 圓神）打出至空白卡槽或場外（事件卡）
+            if ((fromHand || allowRemovePlay) && (toFront || toEnergy || toOutside)) {
+                const playOpts = { fromRemove: allowRemovePlay };
                 if (def.type === 'EVENT') {
-                    const check = this.checkPlayRequirements(def);
+                    const check = this.checkPlayRequirements(def, playOpts);
                     if (!check.ok) {
                         showSysMsg(`${check.reason}`);
                         defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
                         return;
                     }
-                    this.payApForCard(def);
-                    this.usedEventThisTurn = true;
-                    this.usedEventCountThisTurn = (this.usedEventCountThisTurn || 0) + 1;
+                    this.payApForCard(def, playOpts);
+                    this.recordUsedEvent(def);
                     const outsideArea = document.getElementById('my-outside-area');
                     defaultFinalizeFn(cards, outsideArea, 'default', originalParent, endX);
                     sendSystemChat(`[規則引擎] 對手使用了事件卡【${def.name}】！`);
@@ -2967,15 +3710,20 @@ injectEngineUI() {
                     defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
                     return;
                 }
+                if (toEnergy && this.getCardScriptById(def.id)?.cannotPlayEnergy) {
+                    showSysMsg(`【${def.name}】依卡片效果無法於能源線登場，請放置於前線！`);
+                    defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
+                    return;
+                }
 
-                const check = this.checkPlayRequirements(def);
+                const check = this.checkPlayRequirements(def, playOpts);
                 if (!check.ok) {
                     showSysMsg(`${check.reason}`);
                     defaultFinalizeFn(cards, null, 'cancel', originalParent, endX);
                     return;
                 }
 
-                this.completeNormalPlay(cards, mainCard, def, dropZone, originalParent, endX, defaultFinalizeFn);
+                this.completeNormalPlay(cards, mainCard, def, dropZone, originalParent, endX, defaultFinalizeFn, playOpts);
                 return;
             }
 
@@ -3111,7 +3859,7 @@ injectEngineUI() {
             if (window.UAV3Bridge) {
                 const v3v = cardEl ? window.UAV3Bridge.evalContinuousView(this, cardEl) : null;
                 if (v3v && v3v.cannotMoveToFront) return true;
-                const ir = window.UAV3Bridge.getV3IR(def);
+                const ir = window.UAV3Bridge.getV3IR(this, def);
                 if (ir && ir.cannotPlayFront) return true;
             }
             return false;
@@ -3127,21 +3875,19 @@ injectEngineUI() {
             }
         }
 
-        completeNormalPlay(cards, mainCard, def, dropZone, originalParent, endX, defaultFinalizeFn) {
+        completeNormalPlay(cards, mainCard, def, dropZone, originalParent, endX, defaultFinalizeFn, playOpts = {}) {
             this.consumePendingEnergyDiscount(def);
-            this.payApForCard(def);
+            this.payApForCard(def, playOpts);
             if (this.isCardTreatedAsEvent(def)) {
-                this.usedEventThisTurn = true;
-                this.usedEventCountThisTurn = (this.usedEventCountThisTurn || 0) + 1;
-            }
-            if (def.type === 'CHARACTER' && def.name) {
-                this.enteredCharNamesThisTurn.add(def.name);
+                this.recordUsedEvent(def);
             }
             defaultFinalizeFn(cards, dropZone, 'default', originalParent, endX);
 
             const rt = this.getRuntime(mainCard);
             rt.enteredThisTurn = true;
             rt.isRaided = false;
+            if (playOpts.fromRemove || originalParent?.id === 'my-remove-area') rt.enteredFromRemove = true;
+            this.recordCardEntered(mainCard, def, originalParent?.id || '');
 
             if ((def.compiledRules && def.compiledRules.entersActive) || (window.UAV3Bridge && window.UAV3Bridge.cardEntersActive(this, def))) {
                 mainCard.classList.remove('rest');
@@ -3199,14 +3945,10 @@ injectEngineUI() {
             const baseCardUnder = this.getTopCardInSlot(targetSlot);
             if (!isFreeFromTrigger) {
                 this.consumePendingEnergyDiscount(def);
-                this.payApForCard(def);
+                this.payApForCard(def, { isRaid: true, fromRemove: originalParent?.id === 'my-remove-area' });
                 if (this.isCardTreatedAsEvent(def)) {
-                    this.usedEventThisTurn = true;
-                    this.usedEventCountThisTurn = (this.usedEventCountThisTurn || 0) + 1;
+                    this.recordUsedEvent(def);
                 }
-            }
-            if (def?.type === 'CHARACTER' && def.name) {
-                this.enteredCharNamesThisTurn.add(def.name);
             }
             updateBpDisplay(targetSlot, 0);
 
@@ -3214,7 +3956,7 @@ injectEngineUI() {
             rawFinalize([cardEl], targetSlot, 'top-faceup', originalParent, endX);
             if (baseCardUnder) {
                 const baseScript = this.getCardScript(baseCardUnder);
-                if (baseScript && typeof baseScript.onRaided === 'function') {
+                if (!this.isCardSilenced(baseCardUnder) && baseScript && typeof baseScript.onRaided === 'function') {
                     baseScript.onRaided(this, baseCardUnder, cardEl);
                 }
             }
@@ -3223,6 +3965,8 @@ injectEngineUI() {
             const rt = this.getRuntime(cardEl);
             rt.enteredThisTurn = true;
             rt.isRaided = true;
+            if (originalParent?.id === 'my-remove-area') rt.enteredFromRemove = true;
+            this.recordCardEntered(cardEl, def, originalParent?.id || '');
 
             if (moveToFront) {
                 const emptyFrontSlot = Array.from(document.querySelectorAll('#my-front-line .slot')).find(s => s.querySelectorAll('.card').length === 0);
@@ -3301,7 +4045,7 @@ injectEngineUI() {
             if (this.currentPhase === '主要') {
                 document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                     const topCard = this.getTopCardInSlot(slot);
-                    if (!topCard) return;
+                    if (!topCard || this.isCardSilenced(topCard)) return;
                     const def = this.getCardDef(topCard);
                     const rt = this.getRuntime(topCard);
                     if (!def || !def.parsedAbilities) return;
@@ -3326,6 +4070,7 @@ injectEngineUI() {
                             `;
                             btn.onclick = (e) => {
                                 e.stopPropagation();
+                                this.notifyActivatedMain();
                                 script.onActivateMain(this, topCard, slot, () => {
                                     this.updateEnergyHUD();
                                     broadcastMyState();
@@ -3352,6 +4097,7 @@ injectEngineUI() {
                                 `;
                                 btn.onclick = (e) => {
                                     e.stopPropagation();
+                                    this.notifyActivatedMain();
                                     window.UAV3Bridge.activateV3MainAbility(this, topCard, item);
                                 };
                                 slot.appendChild(btn);
@@ -3414,6 +4160,53 @@ injectEngineUI() {
                     };
                     cardEl.appendChild(btn);
                 });
+
+                // 場外［起動メイン］卡片（如 UA51BT/SLG-1-019 水篠 旬）
+                const outsideAreaEl = document.getElementById('my-outside-area');
+                if (outsideAreaEl) {
+                    const outsideActCards = Array.from(outsideAreaEl.querySelectorAll('.card')).filter(cardEl => {
+                        const script = this.getCardScript(cardEl);
+                        if (!script || typeof script.onActivateFromOutside !== 'function') return false;
+                        return typeof script.canActivateFromOutside === 'function' ? script.canActivateFromOutside(this, cardEl) : true;
+                    });
+                    if (outsideActCards.length > 0) {
+                        const btn = document.createElement('button');
+                        btn.className = 'eng-card-btn';
+                        btn.innerText = '場外起動';
+                        btn.style.cssText = `
+                            position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+                            width: 92%; background: linear-gradient(135deg, #8e44ad, #5b2c6f); color: #fff;
+                            border: 2px solid #fff; border-radius: 8px; padding: 5px 4px;
+                            font-size: 12px; font-weight: 900; cursor: pointer; z-index: 1200;
+                            box-shadow: 0 4px 10px rgba(0,0,0,0.9); white-space: nowrap;
+                        `;
+                        btn.onclick = (e) => {
+                            e.stopPropagation();
+                            const runOutside = (c) => {
+                                const sc = this.getCardScript(c);
+                                if (sc && typeof sc.onActivateFromOutside === 'function') {
+                                    sc.onActivateFromOutside(this, c, () => {
+                                        this.updateEnergyHUD();
+                                        broadcastMyState();
+                                    });
+                                }
+                            };
+                            if (outsideActCards.length === 1) {
+                                runOutside(outsideActCards[0]);
+                            } else {
+                                this.promptModal({
+                                    title: '場外［起動メイン］',
+                                    desc: '請選擇 1 張要從場外發動的卡片：',
+                                    cards: outsideActCards,
+                                    selectCount: 1,
+                                    upTo: false,
+                                    onConfirm: (sel) => { if (sel.length > 0) runOutside(sel[0]); }
+                                });
+                            }
+                        };
+                        outsideAreaEl.appendChild(btn);
+                    }
+                }
             }
 
             if (this.currentPhase === '戰鬥') {
@@ -3439,17 +4232,19 @@ injectEngineUI() {
                     }
                     return;
                 }
-                document.querySelectorAll('#my-front-line .slot').forEach(slot => {
+                document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                     const topCard = this.getTopCardInSlot(slot);
                     if (!topCard || topCard.classList.contains('rest')) return;
                     const def = this.getCardDef(topCard);
                     const rt = this.getRuntime(topCard);
                     if (!def || def.type !== 'CHARACTER') return;
+                    const isEnSlot = !!slot.closest('#my-energy-line');
+                    if (isEnSlot && !(rt?.tempKeywords?.CAN_ATTACK_FROM_ENERGY || rt?.persistentKeywords?.CAN_ATTACK_FROM_ENERGY)) return;
 
-                    const innateKw = this.getInnateStaticKeywords(def);
-                    const v3Atk = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, topCard) : null;
+                    const innateKw = this.isCardSilenced(topCard) ? {} : this.getInnateStaticKeywords(def);
+                    const v3Atk = (!this.isCardSilenced(topCard) && window.UAV3Bridge) ? window.UAV3Bridge.evalContinuousView(this, topCard) : null;
                     if (v3Atk?.cannotAttack || rt?.tempKeywords?.CANNOT_ATTACK || rt?.persistentKeywords?.CANNOT_ATTACK) return;
-                    const hasSnipe = !!(innateKw.snipe || v3Atk?.snipe || rt?.tempKeywords?.SNIPE);
+                    const hasSnipe = !this.isCardSilenced(topCard) && !!(innateKw.snipe || v3Atk?.snipe || rt?.tempKeywords?.SNIPE);
                     const atkBtn = document.createElement('button');
                     atkBtn.className = 'eng-card-btn';
                     atkBtn.innerText = '攻擊';
@@ -3506,6 +4301,7 @@ injectEngineUI() {
 
             const runMainBody = () => {
                 if (ability.oncePerTurn) rt.usedOncePerTurn = true;
+                this.notifyActivatedMain();
                 sendSystemChat(`[規則引擎] 對手發動了【${def.name}】的 [起動メイン] 效果！`);
                 const orderedActions = this.compileSequentialClauses(ability.rawText || def.effectText);
                 this.executeAbilityActions(cardEl, orderedActions, 0, { selectedTargets: [], addedFromLook: false });
@@ -3543,7 +4339,7 @@ injectEngineUI() {
         triggerCardAbilities(cardEl, timing, onComplete = null) {
             const def = this.getCardDef(cardEl);
             const rt = this.getRuntime(cardEl);
-            if (!def) {
+            if (!def || this.isCardSilenced(cardEl)) {
                 if (onComplete) onComplete();
                 return;
             }
@@ -3590,6 +4386,10 @@ injectEngineUI() {
                 }
                 if (timing === 'ON_RETIRE' && typeof script.onRetire === 'function') {
                     script.onRetire(this, cardEl, () => { this.updateEnergyHUD(); broadcastMyState(); if (onComplete) onComplete(); });
+                    return;
+                }
+                if (timing === 'ON_NON_PHASE_MOVE' && typeof script.onNonPhaseMove === 'function') {
+                    script.onNonPhaseMove(this, cardEl, () => { this.updateEnergyHUD(); broadcastMyState(); if (onComplete) onComplete(); });
                     return;
                 }
                 if (timing === 'CONTINUOUS' && def.type === 'EVENT' && typeof script.onEventPlay === 'function') {
@@ -4153,13 +4953,14 @@ injectEngineUI() {
                                 }
                             });
                         }
+                        if (effectiveMaxBp !== null && effectiveMaxBp !== undefined) {
+                            effectiveMaxBp += this.consumeBpRangeBonus();
+                        }
 
                         const candidates = this.getSlotTopCards(selector).filter(c => {
                             if (act.excludeSelf && c === sourceCardEl) return false;
                             if (act.owner === 'OPP') {
-                                const cRt = this.getRuntime(c);
-                                if (cRt?.tempKeywords?.UNTARGETABLE_BY_OPP) return false;
-                                if (window.UAV3Bridge && window.UAV3Bridge.evalContinuousView(this, c).untargetableByOpp) return false;
+                                if (this.isOppCardUntargetable(c, sourceCardEl, !!taskContext?.isTrigger)) return false;
                             }
                             const d = this.getCardDef(c);
                             if (d && d.type !== 'CHARACTER') return false;
@@ -4175,7 +4976,7 @@ injectEngineUI() {
 
                         if (candidates.length === 0) {
                             taskContext.selectedTargets = [];
-                            showSysMsg(`ℹ️ 場上沒有符合條件的目標。`);
+                            showSysMsg(`場上沒有符合條件的目標。`);
                             next();
                             break;
                         }
@@ -4187,6 +4988,16 @@ injectEngineUI() {
                             selectCount: act.count,
                             upTo: act.upTo,
                             onConfirm: (selected) => {
+                                if (act.owner === 'OPP' && selected.length > 0) {
+                                    this.enforceOppTargetTaxes(selected, () => {
+                                        taskContext.selectedTargets = selected;
+                                        next();
+                                    }, () => {
+                                        taskContext.selectedTargets = [];
+                                        next();
+                                    });
+                                    return;
+                                }
                                 taskContext.selectedTargets = selected;
                                 next();
                             }
@@ -5091,22 +5902,37 @@ injectEngineUI() {
             const tracker = slot ? slot.querySelector('.bp-tracker') : null;
             const mod = tracker ? (parseInt(tracker.dataset.bp, 10) || 0) : 0;
             if (isOpp) return Math.max(0, def.bp + mod);
+            if (this.isCardSilenced(cardEl)) return Math.max(0, def.bp + mod);
             const script = this.getCardScript(cardEl);
             const rtBp = this.getRuntime(cardEl);
             const raidBpOk = !script?.requireRaided || !!rtBp?.isRaided;
             const hasScriptBp = !!(script && raidBpOk && typeof script.getContinuousBpBonus === 'function');
             const scriptBonus = hasScriptBp ? (script.getContinuousBpBonus(this, cardEl) || 0) : 0;
             const v3Bonus = (!hasScriptBp && window.UAV3Bridge) ? (window.UAV3Bridge.evalContinuousView(this, cardEl).bpDelta || 0) : 0;
-            return Math.max(0, def.bp + mod + scriptBonus + v3Bonus);
+            let allyAuraBp = 0;
+            if (!this._inAllyBpEval) {
+                this._inAllyBpEval = true;
+                try {
+                    this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').forEach(ally => {
+                        if (this.isCardSilenced(ally)) return;
+                        const aScr = this.getCardScript(ally);
+                        const aRaidOk = !aScr?.requireRaided || !!this.getRuntime(ally)?.isRaided;
+                        if (aScr && aRaidOk && typeof aScr.getAllyBpBonus === 'function') {
+                            allyAuraBp += (aScr.getAllyBpBonus(this, ally, cardEl) || 0);
+                        }
+                    });
+                } finally { this._inAllyBpEval = false; }
+            }
+            return Math.max(0, def.bp + mod + scriptBonus + v3Bonus + allyAuraBp);
         }
 
         addSlotBp(slot, delta) {
             if (!slot) return;
             const topForImmune = this.getTopCardInSlot(slot);
-            if (delta < 0 && topForImmune && window.UAV3Bridge) {
-                const v3v = window.UAV3Bridge.evalContinuousView(this, topForImmune);
-                const rti = this.getRuntime(topForImmune);
-                if (v3v.immuneToBpMinus || rti?.tempKeywords?.IMMUNE_TO_BP_MINUS || rti?.persistentKeywords?.IMMUNE_TO_BP_MINUS) {
+            if (delta < 0 && topForImmune) {
+                const prot = this.getCardProtections(topForImmune);
+                const oppProt = (slot.id && slot.id.startsWith('opp-')) ? this.oppSyncedProtections?.[slot.id] : null;
+                if (prot.immuneBpMinus || oppProt?.immuneBpMinus) {
                     showSysMsg(`【${this.getCardDef(topForImmune)?.name || '角色'}】不受 BP 減少效果影響！`);
                     return;
                 }
@@ -5144,14 +5970,22 @@ injectEngineUI() {
         }
 
         promptSnipeTarget(attackerSlot, attackerCard) {
-            const oppFrontCards = this.getSlotTopCards('#opp-front-line .slot');
+            const rt = this.getRuntime(attackerCard);
+            const sc = this.getCardScript(attackerCard);
+            const excludeMinBp = rt?.tempKeywords?.SNIPE_EXCLUDE_MIN_BP
+                || (sc && (typeof sc.getSnipeExcludeMinBp === 'function' ? sc.getSnipeExcludeMinBp(this, attackerCard) : sc.snipeExcludeMinBp))
+                || 0;
+            const oppFrontCards = this.getSlotTopCards('#opp-front-line .slot').filter(c => {
+                if (excludeMinBp > 0 && this.getEffectiveCardBp(c) >= excludeMinBp) return false;
+                return true;
+            });
             if (oppFrontCards.length === 0) {
-                showSysMsg('對手前線沒有角色可供狙擊！');
+                showSysMsg(excludeMinBp > 0 ? `對手前線沒有 BP 低於 ${excludeMinBp} 的角色可供狙擊！` : '對手前線沒有角色可供狙擊！');
                 return;
             }
             this.promptModal({
                 title: `發動 [狙い撃ち (狙擊)]`,
-                desc: `請選擇對手前線 1 張角色進行指定攻擊（對手無法使用其他角色防禦，且不觸發防禦時效果）：`,
+                desc: `請選擇對手前線 1 張${excludeMinBp > 0 ? ` BP 低於 ${excludeMinBp} 的` : ''}角色進行指定攻擊（對手無法使用其他角色防禦，且不觸發防禦時效果）：`,
                 cards: oppFrontCards,
                 selectCount: 1,
                 upTo: false,
@@ -5199,17 +6033,23 @@ injectEngineUI() {
 
             attackerCard.classList.add('rest');
             rt.attackCountThisTurn++;
-            if (rt?.tempKeywords?.ON_ATTACK_DRAW) this.drawCards(1);
+            if (def?.name) {
+                this.attackedCharNamesThisTurn = this.attackedCharNamesThisTurn || new Set();
+                this.attackedCharNamesThisTurn.add(def.name);
+            }
+            const atkSilenced = this.isCardSilenced(attackerCard);
+            if (!atkSilenced && rt?.tempKeywords?.ON_ATTACK_DRAW) this.drawCards(1);
 
-            const innateAtkKw = this.getInnateStaticKeywords(def);
-            const v3AtkView = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
-            if ((innateAtkKw.doubleAttack || v3AtkView?.doubleAttack || rt.tempKeywords?.DOUBLE_ATTACK) && rt.attackCountThisTurn === 1) {
+            const innateAtkKw = atkSilenced ? {} : this.getInnateStaticKeywords(def);
+            const v3AtkView = (!atkSilenced && window.UAV3Bridge) ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
+            if (!atkSilenced && (innateAtkKw.doubleAttack || v3AtkView?.doubleAttack || rt.tempKeywords?.DOUBLE_ATTACK) && rt.attackCountThisTurn === 1) {
                 attackerCard.classList.remove('rest');
                 showSysMsg(`發動 [2回アタック]：【${def.name}】在第一次攻擊時重新轉為活動狀態！`);
             }
 
-            // 等待 [アタック時] 效果（含選發彈窗與 BP 加成）全部結算完畢後，再計算最終 BP 並送出攻擊宣告
+            // 等待 [アタック時] 與全場友軍攻擊監聽全部結算完畢後，再計算最終 BP 並送出攻擊宣告
             this.triggerCardAbilities(attackerCard, 'ON_ATTACK', () => {
+                this.dispatchFieldTiming('ON_ALLY_ATTACK', 'onAllyAttack', null, { attackerCardEl: attackerCard, attackerDef: def });
                 broadcastMyState();
 
                 const atkBp = this.getEffectiveCardBp(attackerCard);
@@ -5252,17 +6092,18 @@ injectEngineUI() {
                         }
                     }, 25000);
 
-                    const atkScript = this.getCardScript(attackerCard);
+                    const atkNowSilenced = this.isCardSilenced(attackerCard);
+                    const atkScript = atkNowSilenced ? null : this.getCardScript(attackerCard);
                     const scriptUnb = (atkScript && typeof atkScript.getUnblockableRules === 'function') ? (atkScript.getUnblockableRules(this, attackerCard) || {}) : {};
-                    const v3Unb = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
-                    const effUnblockMax = Math.max(
+                    const v3Unb = (!atkNowSilenced && window.UAV3Bridge) ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
+                    const effUnblockMax = atkNowSilenced ? 0 : Math.max(
                         innateAtkKw.unblockableMaxBp || 0,
                         v3Unb?.unblockableMaxBp || 0,
                         rt.tempKeywords?.UNBLOCKABLE_MAX_BP || 0,
                         rt.persistentKeywords?.UNBLOCKABLE_MAX_BP || 0,
                         scriptUnb.maxBp || 0
                     );
-                    const minCands = [
+                    const minCands = atkNowSilenced ? [] : [
                         innateAtkKw.unblockableMinBp,
                         v3Unb?.unblockableMinBp,
                         rt.tempKeywords?.UNBLOCKABLE_MIN_BP,
@@ -5270,11 +6111,15 @@ injectEngineUI() {
                         scriptUnb.minBp
                     ].filter(v => v && v > 0);
                     const effUnblockMin = minCands.length > 0 ? Math.min(...minCands) : 0;
-                    const effUnblockRaided = !!(rt.tempKeywords?.UNBLOCKABLE_BY_RAIDED || rt.persistentKeywords?.UNBLOCKABLE_BY_RAIDED || scriptUnb.byRaided || (def.effectText || '').includes('レイド状態のキャラにブロックされない'));
+                    const minEnCands = atkNowSilenced ? [] : [rt.tempKeywords?.UNBLOCKABLE_MIN_ENERGY, rt.persistentKeywords?.UNBLOCKABLE_MIN_ENERGY, scriptUnb.minEnergy].filter(v => v && v > 0);
+                    const effUnblockMinEn = minEnCands.length > 0 ? Math.min(...minEnCands) : 0;
+                    const effUnblockRaided = atkNowSilenced ? false : !!(rt.tempKeywords?.UNBLOCKABLE_BY_RAIDED || rt.persistentKeywords?.UNBLOCKABLE_BY_RAIDED || scriptUnb.byRaided || (def.effectText || '').includes('レイド状態のキャラにブロックされない'));
                     const effImpact = this.getCardImpactValue(attackerCard);
                     const effDamage = this.getCardDamageValue(attackerCard);
-                    const effDoubleAtk = !!(innateAtkKw.doubleAttack || v3AtkView?.doubleAttack || rt.tempKeywords?.DOUBLE_ATTACK);
-                    const effSnipe = !!(innateAtkKw.snipe || v3AtkView?.snipe || rt.tempKeywords?.SNIPE);
+                    const effDoubleAtk = atkNowSilenced ? false : !!(innateAtkKw.doubleAttack || v3AtkView?.doubleAttack || rt.tempKeywords?.DOUBLE_ATTACK);
+                    const effSnipe = atkNowSilenced ? false : !!(innateAtkKw.snipe || v3AtkView?.snipe || rt.tempKeywords?.SNIPE);
+                    const effMustBlock = atkNowSilenced ? false : !!(v3AtkView?.mustBlock || rt.tempKeywords?.MUST_BLOCK || rt.persistentKeywords?.MUST_BLOCK || (atkScript && (atkScript.mustBlock || (typeof atkScript.isMustBlock === 'function' && atkScript.isMustBlock(this, attackerCard)))));
+                    const effStripsImpactNullify = atkNowSilenced ? false : !!(v3AtkView?.stripsImpactNullify || rt.tempKeywords?.STRIPS_IMPACT_NULLIFY || rt.persistentKeywords?.STRIPS_IMPACT_NULLIFY || (atkScript && atkScript.stripsImpactNullify));
                     conn.send({
                         type: 'ENGINE_EVENT',
                         subType: 'ATTACK_DECLARED',
@@ -5289,8 +6134,11 @@ injectEngineUI() {
                         damage: effDamage,
                         doubleAttack: effDoubleAtk,
                         snipe: effSnipe,
+                        mustBlock: effMustBlock,
+                        stripsImpactNullify: effStripsImpactNullify,
                         unblockableMaxBp: effUnblockMax,
                         unblockableMinBp: effUnblockMin,
+                        unblockableMinEnergy: effUnblockMinEn,
                         unblockableByRaided: effUnblockRaided,
                         attackerEffectText: def.effectText || ''
                     });
@@ -5299,6 +6147,7 @@ injectEngineUI() {
                     const atkScript = this.getCardScript(attackerCard);
                     const scriptUnb = (atkScript && typeof atkScript.getUnblockableRules === 'function') ? (atkScript.getUnblockableRules(this, attackerCard) || {}) : {};
                     const v3Unb = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
+                    const effMustBlockSolo = !!(v3Unb?.mustBlock || rt.tempKeywords?.MUST_BLOCK || rt.persistentKeywords?.MUST_BLOCK || (atkScript && (atkScript.mustBlock || (typeof atkScript.isMustBlock === 'function' && atkScript.isMustBlock(this, attackerCard)))));
                     const unblockMax = Math.max(
                         innateAtkKw.unblockableMaxBp || 0,
                         v3Unb?.unblockableMaxBp || 0,
@@ -5331,19 +6180,23 @@ injectEngineUI() {
                         const filterNotes = [];
                         if (unblockMax) filterNotes.push(`BP ${unblockMax} 以下不可防禦`);
                         if (unblockMin) filterNotes.push(`BP ${unblockMin} 以上不可防禦`);
+                        if (effMustBlockSolo) filterNotes.push('強制防禦：必須防禦');
                         this.promptModal({
                             title: `【測試】模擬對手防禦：${this.getDisplayName(def)} (BP ${atkBp})`,
-                            desc: `請選擇對手前線 1 張角色進行防禦（測試比 BP 與衝擊），或點擊「不防禦（直擊生命）」：` + (filterNotes.length ? `\n（已自動過濾：${filterNotes.join('、')}）` : ''),
+                            desc: (effMustBlockSolo
+                                ? '此攻擊附帶【強制防禦】，對手有可防禦角色時必須選擇 1 張防禦！'
+                                : '請選擇對手前線 1 張角色進行防禦（測試比 BP 與衝擊），或點擊「不防禦（直擊生命）」：') + (filterNotes.length ? `\n（${filterNotes.join('、')}）` : ''),
                             cards: oppBlockers,
                             selectCount: 1,
-                            upTo: true,
-                            customButtons: [{
+                            upTo: !effMustBlockSolo,
+                            customButtons: effMustBlockSolo ? [] : [{
                                 label: '不防禦（直擊生命）',
                                 color: '#c1596f',
                                 onClick: () => this.inflictPlayerDamage(attackerCard)
                             }],
                             onConfirm: (selected) => {
                                 if (selected.length === 0) {
+                                    if (effMustBlockSolo) return;
                                     this.inflictPlayerDamage(attackerCard);
                                     return;
                                 }
@@ -5377,6 +6230,8 @@ injectEngineUI() {
             if (data.unblockableMinBp > 0) atkTags.push({ text: `BP ${data.unblockableMinBp}+ 不可阻擋`, bg: '#16a085' });
             if (data.unblockableMaxBp > 0) atkTags.push({ text: `BP ${data.unblockableMaxBp} 以下不可阻擋`, bg: '#16a085' });
             if (data.unblockableByRaided) atkTags.push({ text: '突襲角色不可阻擋', bg: '#16a085' });
+            if (data.mustBlock) atkTags.push({ text: '強制防禦', bg: '#b91c1c' });
+            if (data.stripsImpactNullify) atkTags.push({ text: '貫穿衝擊無效', bg: '#7c3aed' });
 
             const rawEff = (atkDef && U.getDisplayEffectText ? U.getDisplayEffectText(atkDef) : (data.attackerEffectText || '')) || '';
             const attackEffLines = rawEff
@@ -5401,25 +6256,32 @@ injectEngineUI() {
                 if (c.classList.contains('rest')) return false;
                 const cV3 = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, c) : null;
                 const cRt = this.getRuntime(c);
+                const cDef = this.getCardDef(c);
                 if (cV3?.cannotBlock || cRt?.tempKeywords?.CANNOT_BLOCK || cRt?.persistentKeywords?.CANNOT_BLOCK) return false;
                 const bp = this.getEffectiveCardBp(c);
+                if (cRt?.tempKeywords?.CANNOT_BLOCK_IF_BP_BELOW_BASE && bp < (cDef?.bp || 0)) return false;
+                if (cRt?.tempKeywords?.CANNOT_BLOCK_NAME_INCLUDES && (data.attackerName || '').includes(cRt.tempKeywords.CANNOT_BLOCK_NAME_INCLUDES)) return false;
                 if (data.unblockableMaxBp && bp <= data.unblockableMaxBp) return false;
                 if (data.unblockableMinBp && bp >= data.unblockableMinBp) return false;
+                if (data.unblockableMinEnergy && (cDef?.requiredEnergy?.count || 0) >= data.unblockableMinEnergy) return false;
                 if (data.unblockableByRaided && this.getRuntime(c)?.isRaided) return false;
                 return true;
             });
 
-            const basePromptText = blockers.length > 0
-                ? `請點選 1 張我方前線活動的角色進行【防禦 (Block)】，或點擊下方「不防禦（承受生命傷害）」：`
-                : `我方前線目前沒有可進行防禦的角色，請點擊下方按鈕承受傷害並翻開生命區 Trigger：`;
+            const forceMustBlock = !!(data.mustBlock && blockers.length > 0);
+            const basePromptText = forceMustBlock
+                ? `此攻擊附帶【強制防禦】，我方前線有可防禦角色時必須點選 1 張角色進行【防禦 (Block)】！`
+                : (blockers.length > 0
+                    ? `請點選 1 張我方前線活動的角色進行【防禦 (Block)】，或點擊下方「不防禦（承受生命傷害）」：`
+                    : `我方前線目前沒有可進行防禦的角色，請點擊下方按鈕承受傷害並翻開生命區 Trigger：`);
 
             this.promptModal({
                 title: `防禦確認：${atkDispName} (BP ${data.attackerBp})`,
                 desc: basePromptText,
                 cards: blockers,
                 selectCount: 1,
-                upTo: true,
-                customButtons: [
+                upTo: !forceMustBlock,
+                customButtons: forceMustBlock ? [] : [
                     {
                         label: data.damage > 1 ? `不防禦（承受 ${data.damage} 點傷害）` : '不防禦（承受傷害）',
                         color: '#c1596f',
@@ -5434,6 +6296,7 @@ injectEngineUI() {
                 ],
                 onConfirm: (selected) => {
                     if (selected.length === 0) {
+                        if (forceMustBlock) return;
                         if (conn && isConnected) {
                             conn.send({ type: 'ENGINE_EVENT', subType: 'BLOCK_RESPONSE', attackId: data.attackId, blocked: false });
                         } else if (this.isSoloTestMode) {
@@ -5449,9 +6312,11 @@ injectEngineUI() {
                     blockerCard.classList.add('rest');
                     bRt.blockCountThisTurn++;
 
-                    const innateBlkKw = this.getInnateStaticKeywords(bDef);
+                    const innateBlkKw = this.isCardSilenced(blockerCard) ? {} : this.getInnateStaticKeywords(bDef);
                     const v3BlkView = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, blockerCard) : null;
-                    if ((innateBlkKw.doubleBlock || v3BlkView?.doubleBlock || bRt.tempKeywords?.DOUBLE_BLOCK) && bRt.blockCountThisTurn === 1) {
+                    const bScr = this.isCardSilenced(blockerCard) ? null : this.getCardScript(blockerCard);
+                    const scrDoubleBlk = !!(bScr && typeof bScr.getContinuousDoubleBlock === 'function' && bScr.getContinuousDoubleBlock(this, blockerCard));
+                    if ((innateBlkKw.doubleBlock || v3BlkView?.doubleBlock || scrDoubleBlk || bRt.tempKeywords?.DOUBLE_BLOCK || bRt.persistentKeywords?.DOUBLE_BLOCK) && bRt.blockCountThisTurn === 1) {
                         blockerCard.classList.remove('rest');
                         showSysMsg(`發動 [2回ブロック]：【${this.getDisplayName(bDef)}】防禦後重新轉為活動狀態！`);
                     }
@@ -5474,8 +6339,19 @@ injectEngineUI() {
                                 showSysMsg(`[測試] 【${this.getDisplayName(bDef)} (BP ${finalBlockerBp})】成功擋下攻擊！`);
                             } else {
                                 showCenterAlert('⚔️', '防禦角色退場', `${data.attackerBp} vs ${finalBlockerBp}`, '#c1596f');
+                                const blkHasImpactNullify = !data.stripsImpactNullify && !!(innateBlkKw.impactNullify || v3BlkView?.impactNullify || bRt.tempKeywords?.IMPACT_NULLIFY || bRt.persistentKeywords?.IMPACT_NULLIFY);
+                                const surviveLoss = !!(bRt.tempKeywords?.SURVIVE_BATTLE_LOSS);
+                                if (surviveLoss) {
+                                    delete bRt.tempKeywords.SURVIVE_BATTLE_LOSS;
+                                    showSysMsg(`【${this.getDisplayName(bDef)}】發動效果：本次戰鬥敗北不退場！`);
+                                    if (data.impact > 0 && !blkHasImpactNullify) {
+                                        this.processMyLifeDamage(data.impact);
+                                    }
+                                    this.updateEnergyHUD();
+                                    return;
+                                }
                                 this.retireCardFromSlot(blockerSlot, () => {
-                                    if (data.impact > 0 && !innateBlkKw.impactNullify) {
+                                    if (data.impact > 0 && !blkHasImpactNullify) {
                                         showSysMsg(`[測試] 對手發動衝擊(${data.impact})，承受 ${data.impact} 點生命傷害！`);
                                         this.processMyLifeDamage(data.impact);
                                     }
@@ -5532,32 +6408,53 @@ injectEngineUI() {
                 showCenterAlert('⚔️', '對戰獲勝！', `${atkBp} vs ${defBp}`, '#6fb897');
                 this.requestRetireOpponentCard(defenderCard);
                 const atkScr = this.getCardScript(attackerCard);
-                if (atkScr && typeof atkScr.onBattleWin === 'function') {
-                    atkScr.onBattleWin(this, attackerCard);
-                } else if (window.UAV3Bridge) {
-                    window.UAV3Bridge.tryTriggerV3(this, attackerCard, 'ON_BATTLE_WIN');
-                }
-                if (!this.usedNamedAbilityThisTurn.has('SMD_034_WIN_DRAW') &&
-                    this.getSlotTopCards('#my-energy-line .slot').some(c => this.getBaseCardId(c.dataset?.cardId) === 'UA43BT/SMD-1-034')) {
-                    this.usedNamedAbilityThisTurn.add('SMD_034_WIN_DRAW');
-                    this.drawCards(1);
-                    showSysMsg('憩来坂商店街大サバゲ―大会：戰鬥獲勝，抽 1 張牌！');
-                }
-
-                const defScr = this.getCardScript(defenderCard);
-                const defenderNullifiesImpact = this.getInnateStaticKeywords(defDef).impactNullify
-                    || !!(defScr && typeof defScr.getContinuousImpactNullify === 'function' && defScr.getContinuousImpactNullify(this, defenderCard))
-                    || (window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, defenderCard).impactNullify : false);
-                if (!defenderNullifiesImpact) {
-                    const impactDmg = this.getCardImpactValue(attackerCard);
-                    if (impactDmg > 0) {
-                        sendSystemChat(`[衝擊發動] 【${atkDef.name}】對戰獲勝，發動 [インパクト (${impactDmg})] 造成對手 ${impactDmg} 點傷害！`);
-                        this.sendDamageToOpponent(impactDmg);
+                if (!this.isCardSilenced(attackerCard)) {
+                    if (atkScr && typeof atkScr.onBattleWin === 'function') {
+                        atkScr.onBattleWin(this, attackerCard);
+                    } else if (window.UAV3Bridge) {
+                        window.UAV3Bridge.tryTriggerV3(this, attackerCard, 'ON_BATTLE_WIN');
                     }
                 }
+                // B2: 通用全場戰鬥勝利監聽（取代 SMD-1-034 硬編碼）
+                this.dispatchFieldTiming('ON_ALLY_BATTLE_WIN', 'onAllyBattleWin', null, { winnerCardEl: attackerCard });
+
+                const atkRt = this.getRuntime(attackerCard);
+                const atkV3 = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
+                const attackerStripsNullify = !this.isCardSilenced(attackerCard) && !!(
+                    atkV3?.stripsImpactNullify ||
+                    atkRt?.tempKeywords?.STRIPS_IMPACT_NULLIFY ||
+                    atkRt?.persistentKeywords?.STRIPS_IMPACT_NULLIFY ||
+                    (atkScr && atkScr.stripsImpactNullify)
+                );
+                const defRt = this.getRuntime(defenderCard);
+                const defScr = this.getCardScript(defenderCard);
+                const defSilenced = this.isCardSilenced(defenderCard);
+                const defenderNullifiesImpact = !attackerStripsNullify && !defSilenced && (
+                    this.getInnateStaticKeywords(defDef).impactNullify
+                    || !!(defScr && typeof defScr.getContinuousImpactNullify === 'function' && defScr.getContinuousImpactNullify(this, defenderCard))
+                    || !!(defRt?.tempKeywords?.IMPACT_NULLIFY || defRt?.persistentKeywords?.IMPACT_NULLIFY)
+                    || (window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, defenderCard).impactNullify : false)
+                );
+                if (!this.isCardSilenced(attackerCard) && atkRt?.tempKeywords?.ON_BATTLE_WIN_DRAW) {
+                    this.drawCards(1);
+                }
+                if (!defenderNullifiesImpact && !(atkRt?.tempKeywords?.NO_DAMAGE_THIS_ATTACK)) {
+                    const impactDmg = this.getCardImpactValue(attackerCard);
+                    if (impactDmg > 0) {
+                        this.dealtPlayerDamageThisTurn = true;
+                        const blockedTrigs = this.getAttackerBlockedTriggers(attackerCard);
+                        sendSystemChat(`[衝擊發動] 【${atkDef.name}】對戰獲勝，發動 [インパクト (${impactDmg})] 造成對手 ${impactDmg} 點傷害！`);
+                        this.sendDamageToOpponent(impactDmg, { blockedTriggers: blockedTrigs });
+                    }
+                }
+                if (atkRt?.tempKeywords?.NO_DAMAGE_THIS_ATTACK) delete atkRt.tempKeywords.NO_DAMAGE_THIS_ATTACK;
             } else {
                 showCenterAlert('🛡️', '攻擊被擋下', `${atkBp} vs ${defBp}`, '#c1596f');
                 sendSystemChat(`️ [戰鬥結果] 對手的防禦角色（BP ${defBp}）擋下了【${atkDef.name}（BP ${atkBp}）】的攻擊！（依規則攻擊方不退場）`);
+                const atkScrLoss = this.getCardScript(attackerCard);
+                if (!this.isCardSilenced(attackerCard) && atkScrLoss && typeof atkScrLoss.onAttackBattleLoss === 'function') {
+                    atkScrLoss.onAttackBattleLoss(this, attackerCard);
+                }
             }
             this.updateEnergyHUD();
             broadcastMyState();
@@ -5565,6 +6462,7 @@ injectEngineUI() {
         }
 
         getCardImpactValue(cardEl) {
+            if (this.isCardSilenced(cardEl)) return 0;
             const def = this.getCardDef(cardEl);
             const rt = this.getRuntime(cardEl);
             let baseImpact = this.getInnateStaticKeywords(def).impact;
@@ -5584,6 +6482,7 @@ injectEngineUI() {
         }
 
         getCardDamageValue(cardEl) {
+            if (this.isCardSilenced(cardEl)) return 1;
             const def = this.getCardDef(cardEl);
             const rt = this.getRuntime(cardEl);
             let dmg = 1;
@@ -5596,30 +6495,65 @@ injectEngineUI() {
                 const v3Dmg = window.UAV3Bridge.evalContinuousView(this, cardEl).damage || 0;
                 if (v3Dmg > dmg) dmg = v3Dmg;
             }
+            const dmgScr = this.getCardScript(cardEl);
+            const dmgRaidOk = !dmgScr?.requireRaided || !!rt?.isRaided;
+            if (dmgScr && dmgRaidOk && typeof dmgScr.getContinuousDamage === 'function') {
+                dmg = Math.max(dmg, dmgScr.getContinuousDamage(this, cardEl) || 0);
+            }
             if (rt?.tempKeywords?.DAMAGE) dmg = Math.max(dmg, rt.tempKeywords.DAMAGE);
             if (rt?.tempKeywords?.DAMAGE_PLUS) dmg += rt.tempKeywords.DAMAGE_PLUS;
             return dmg;
         }
 
+        getAttackerBlockedTriggers(attackerCard) {
+            if (!attackerCard || this.isCardSilenced(attackerCard)) return [];
+            const out = new Set();
+            const v3 = window.UAV3Bridge ? window.UAV3Bridge.evalContinuousView(this, attackerCard) : null;
+            if (Array.isArray(v3?.blockedTriggers)) v3.blockedTriggers.forEach(t => out.add(t));
+            const sc = this.getCardScript(attackerCard);
+            if (sc && typeof sc.getBlockedTriggers === 'function') {
+                (sc.getBlockedTriggers(this, attackerCard) || []).forEach(t => out.add(t));
+            }
+            const rt = this.getRuntime(attackerCard);
+            if (Array.isArray(rt?.tempKeywords?.BLOCKED_TRIGGERS)) rt.tempKeywords.BLOCKED_TRIGGERS.forEach(t => out.add(t));
+            return Array.from(out);
+        }
+
         inflictPlayerDamage(attackerCard) {
-            const dmg = this.getCardDamageValue(attackerCard);
-            sendSystemChat(`[直擊傷害] 【${this.getCardDef(attackerCard)?.name}】對玩家造成 ${dmg} 點傷害！`);
-            this.sendDamageToOpponent(dmg);
-            const script = this.getCardScript(attackerCard);
-            if (script && typeof script.onUnblockedAttack === 'function') {
-                script.onUnblockedAttack(this, attackerCard, () => {
+            const atkRt = this.getRuntime(attackerCard);
+            const noDmg = !!(atkRt?.tempKeywords?.NO_DAMAGE_THIS_ATTACK);
+            if (noDmg) delete atkRt.tempKeywords.NO_DAMAGE_THIS_ATTACK;
+            const dmg = noDmg ? 0 : this.getCardDamageValue(attackerCard);
+            const blockedTrigs = this.getAttackerBlockedTriggers(attackerCard);
+            if (dmg > 0) {
+                this.dealtPlayerDamageThisTurn = true;
+                sendSystemChat(`[直擊傷害] 【${this.getCardDef(attackerCard)?.name}】對玩家造成 ${dmg} 點傷害！`);
+                this.sendDamageToOpponent(dmg, { blockedTriggers: blockedTrigs });
+            } else {
+                sendSystemChat(`[直擊效果] 【${this.getCardDef(attackerCard)?.name}】本次攻擊不造成傷害。`);
+            }
+            const afterUnblocked = () => {
+                if (!this.isCardSilenced(attackerCard) && atkRt?.tempKeywords?.ON_UNBLOCKED_DRAW) {
+                    this.drawCards(1);
+                }
+                this.dispatchFieldTiming('ON_ALLY_UNBLOCKED_ATTACK', 'onAllyUnblockedAttack', () => {
                     this.updateEnergyHUD();
                     broadcastMyState();
                     this.triggerAttackEnd(attackerCard);
-                });
-            } else if (window.UAV3Bridge && window.UAV3Bridge.tryTriggerV3(this, attackerCard, 'ON_UNBLOCKED', () => this.triggerAttackEnd(attackerCard))) {
+                }, { attackerCardEl: attackerCard });
+            };
+            const script = this.getCardScript(attackerCard);
+            if (!this.isCardSilenced(attackerCard) && script && typeof script.onUnblockedAttack === 'function') {
+                script.onUnblockedAttack(this, attackerCard, afterUnblocked);
+            } else if (!this.isCardSilenced(attackerCard) && window.UAV3Bridge && window.UAV3Bridge.tryTriggerV3(this, attackerCard, 'ON_UNBLOCKED', afterUnblocked)) {
                 return;
             } else {
-                this.triggerAttackEnd(attackerCard);
+                afterUnblocked();
             }
         }
 
-        sendDamageToOpponent(damageCount) {
+        sendDamageToOpponent(damageCount, opts = {}) {
+            const blockedTriggers = Array.isArray(opts?.blockedTriggers) ? opts.blockedTriggers : [];
             if (conn && isConnected) {
                 this.waitingForOppTrigger = true;
                 if (this.oppTriggerTimeoutId) clearTimeout(this.oppTriggerTimeoutId);
@@ -5629,7 +6563,7 @@ injectEngineUI() {
                 }, 30000);
                 this.updateEnergyHUD();
                 showSysMsg('對手正在處理生命觸發效果...');
-                conn.send({ type: 'ENGINE_EVENT', subType: 'TAKE_LIFE_DAMAGE', count: damageCount });
+                conn.send({ type: 'ENGINE_EVENT', subType: 'TAKE_LIFE_DAMAGE', count: damageCount, blockedTriggers });
             } else if (this.isSoloTestMode) {
                 const oppLife = document.getElementById('opp-life-area');
                 const oppOut = document.getElementById('opp-outside-area');
@@ -5642,11 +6576,13 @@ injectEngineUI() {
             }
         }
 
-        processMyLifeDamage(damageCount) {
+        processMyLifeDamage(damageCount, blockedTriggers = []) {
+            this.currentBlockedTriggers = Array.isArray(blockedTriggers) ? blockedTriggers : [];
             const safeCount = Math.max(1, Math.min(7, parseInt(damageCount, 10) || 1));
             const lifeArea = document.getElementById('my-life-area');
             const lifeCards = Array.from(lifeArea.querySelectorAll('.card'));
             if (lifeCards.length === 0) {
+                this.currentBlockedTriggers = [];
                 if (conn && isConnected) conn.send({ type: 'ENGINE_EVENT', subType: 'TRIGGER_RESOLUTION_DONE' });
                 return;
             }
@@ -5662,6 +6598,7 @@ injectEngineUI() {
             this.isResolvingLifeTrigger = true;
             this.resolveTriggerSequence(flippedCards, () => {
                 this.isResolvingLifeTrigger = false;
+                this.currentBlockedTriggers = [];
                 if (conn && isConnected) {
                     conn.send({ type: 'ENGINE_EVENT', subType: 'TRIGGER_RESOLUTION_DONE' });
                 }
@@ -5699,11 +6636,30 @@ injectEngineUI() {
                 if (conn && isConnected) {
                     conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_TRIGGER_REVEAL', cardName: def?.name || '卡片', imageUrl: cardImgUrl, triggerText: '無 Trigger', activated: false });
                 }
-                this.resolveTriggerSequence(cards, onComplete);
+                // C4: 無 Trigger 生命卡置入場外監聽（如 EVA-1-087 アスカ、EVA-1-092 マリ）
+                this.dispatchFieldTiming('ON_NO_TRIGGER_LIFE_TO_OUTSIDE', 'onNoTriggerLifeToOutside', () => {
+                    this.resolveTriggerSequence(cards, onComplete);
+                }, { lifeCardEl: cardEl, lifeDef: def });
                 return;
             }
 
             const trigType = trig?.type || 'TRIGGER';
+            if (Array.isArray(this.currentBlockedTriggers) && this.currentBlockedTriggers.includes(trigType)) {
+                this.moveCardToZone(cardEl, outsideArea);
+                showSysMsg(`【${def?.name || '卡片'}】的 [${trigType}] 觸發因對手效果被封鎖，無法發動！`);
+                sendSystemChat(`[生命觸發封鎖] 翻開【${def?.name || '卡片'}】（[${trigType}] 被封鎖），直接置於場外。`);
+                if (conn && isConnected) {
+                    conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_TRIGGER_REVEAL', cardName: def.name, imageUrl: cardImgUrl, triggerText: `${trigType}（已封鎖）`, activated: false });
+                }
+                if (trigType === 'DRAW' || def?.triggerText?.includes('[ドロー]')) {
+                    this.dispatchFieldTiming('ON_DRAW_TRIGGER_LIFE_TO_OUTSIDE', 'onDrawTriggerLifeToOutside', () => {
+                        this.resolveTriggerSequence(cards, onComplete);
+                    }, { lifeCardEl: cardEl, lifeDef: def });
+                } else {
+                    this.resolveTriggerSequence(cards, onComplete);
+                }
+                return;
+            }
             if (conn && isConnected) {
                 conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_TRIGGER_REVEAL', cardName: def.name, imageUrl: cardImgUrl, triggerText: def.triggerText || trigType, activated: null });
             }
@@ -5732,7 +6688,13 @@ injectEngineUI() {
                                 conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_TRIGGER_REVEAL', cardName: def.name, imageUrl: cardImgUrl, triggerText: def.triggerText || trigType, activated: false });
                             }
                             this.moveCardToZone(cardEl, outsideArea);
-                            this.resolveTriggerSequence(cards, onComplete);
+                            if (trigType === 'DRAW' || def?.triggerText?.includes('[ドロー]')) {
+                                this.dispatchFieldTiming('ON_DRAW_TRIGGER_LIFE_TO_OUTSIDE', 'onDrawTriggerLifeToOutside', () => {
+                                    this.resolveTriggerSequence(cards, onComplete);
+                                }, { lifeCardEl: cardEl, lifeDef: def });
+                            } else {
+                                this.resolveTriggerSequence(cards, onComplete);
+                            }
                         }
                     }
                 ]
@@ -5743,31 +6705,77 @@ injectEngineUI() {
             const outsideArea = document.getElementById('my-outside-area');
             const handArea = document.getElementById('my-hand-area');
             this.triggerActivatedThisTurn = true;
+            this.triggeredThisTurn = true;
 
-            if (trig.type === 'GET' || def.triggerText?.includes('[ゲット]')) {
-                if (this.getBaseCardId(def.id) === 'UA43BT/SMD-1-060') {
-                    this.promptModal({
-                        title: '南雲 [ゲット] 替代效果',
-                        desc: '可將此卡的 [ゲット] 改為 [ドロー] 或 [アクティブ]：',
-                        cards: [cardEl],
-                        customButtons: [
-                            { label: '原本 [ゲット]（加入手牌）', color: '#4f9678', onClick: () => { this.moveCardToZone(cardEl, handArea); callback(); } },
-                            { label: '改為 [ドロー]（抽 1 張）', color: '#6c93c7', onClick: () => { this.moveCardToZone(cardEl, outsideArea); this.drawCards(1); callback(); } },
-                            { label: '改為 [アクティブ]（活動 1 角色 BP+3000）', color: '#e67e22', onClick: () => { this.moveCardToZone(cardEl, outsideArea); this.executeAbilityActions(cardEl, [{ type: 'SELECT_TARGET', owner: 'MY', zone: 'FRONT_LINE', count: 1, upTo: true }, { type: 'SET_ACTIVE', target: 'SELECTED' }, { type: 'MODIFY_BP', amount: 3000, target: 'SELECTED' }], 0, { selectedTargets: [], addedFromLook: false }, callback); } }
-                        ]
-                    });
-                    return;
+            // B1/C4: 通用 Trigger 替換機制（卡片自身 + 場上光環如 EVA-1-018 マリ、EVA-1-008 ミサト）
+            const irTrig = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, def) : null;
+            const scrTrig = this.getCardScript(cardEl);
+            const rawOverrides = irTrig?.triggerOverrides || (scrTrig && typeof scrTrig.getTriggerOverrides === 'function' ? scrTrig.getTriggerOverrides(this, cardEl) : null);
+            const overrideList = Array.isArray(rawOverrides) ? [...rawOverrides] : (rawOverrides ? [rawOverrides] : []);
+            this.getSlotTopCards('#my-front-line .slot, #my-energy-line .slot').forEach(fc => {
+                if (this.isCardSilenced(fc)) return;
+                const fSc = this.getCardScript(fc);
+                if (fSc && typeof fSc.getFieldTriggerOverrides === 'function') {
+                    const fov = fSc.getFieldTriggerOverrides(this, fc, trig.type, cardEl, def);
+                    if (Array.isArray(fov)) overrideList.push(...fov);
+                    else if (fov) overrideList.push(fov);
                 }
+            });
+            const matchedOv = overrideList.find(ov => ov && ov.from === trig.type && (Array.isArray(ov.toAny) && ov.toAny.length > 0 || typeof ov.customExecute === 'function'));
+            if (matchedOv && !trig._overrideResolved) {
+                const labelMap = {
+                    GET: '改為 [ゲット]（加入手牌）',
+                    DRAW: '改為 [ドロー]（抽 1 張）',
+                    ACTIVE: '改為 [アクティブ]（活動 1 角色 BP+3000）'
+                };
+                const btns = [
+                    {
+                        label: `原本 [${trig.type}]`,
+                        color: '#4f9678',
+                        onClick: () => this.executeTriggerEffect(cardEl, def, { ...trig, _overrideResolved: true }, callback)
+                    }
+                ];
+                if (Array.isArray(matchedOv.toAny)) {
+                    matchedOv.toAny.forEach(toType => {
+                        btns.push({
+                            label: labelMap[toType] || `改為 [${toType}]`,
+                            color: toType === 'DRAW' ? '#6c93c7' : '#e67e22',
+                            onClick: () => this.executeTriggerEffect(cardEl, def, { type: toType, _overrideResolved: true }, callback)
+                        });
+                    });
+                }
+                if (typeof matchedOv.customExecute === 'function') {
+                    btns.push({
+                        label: matchedOv.customLabel || '發動替代效果',
+                        color: '#e67e22',
+                        onClick: () => matchedOv.customExecute(this, cardEl, def, callback)
+                    });
+                }
+                this.promptModal({
+                    title: `${def.name} [${trig.type}] 替代觸發`,
+                    desc: `可選擇發動原本的 [${trig.type}]，或改為其他替代觸發效果：`,
+                    cards: [cardEl],
+                    customButtons: btns
+                });
+                return;
+            }
+
+            if (trig.type === 'GET' || (!trig._overrideResolved && def.triggerText?.includes('[ゲット]'))) {
                 this.moveCardToZone(cardEl, handArea);
                 sendSystemChat(`[Trigger: GET] 對手將生命區的【${def.name}】加入手牌！`);
                 callback();
                 return;
             }
-            if (trig.type === 'DRAW' || def.triggerText?.includes('[ドロー]')) {
+            if (trig.type === 'DRAW' || (!trig._overrideResolved && def.triggerText?.includes('[ドロー]'))) {
                 this.moveCardToZone(cardEl, outsideArea);
                 this.drawCards(1);
                 sendSystemChat(`[Trigger: DRAW] 對手發動抽牌觸發，抽取了 1 張卡！`);
-                callback();
+                this.dispatchFieldTiming('ON_DRAW_TRIGGER_LIFE_TO_OUTSIDE', 'onDrawTriggerLifeToOutside', callback, { lifeCardEl: cardEl, lifeDef: def });
+                return;
+            }
+            if (trig.type === 'ACTIVE' && trig._overrideResolved) {
+                this.moveCardToZone(cardEl, outsideArea);
+                this.executeAbilityActions(cardEl, [{ type: 'SELECT_TARGET', owner: 'MY', zone: 'FRONT_LINE', count: 1, upTo: true }, { type: 'SET_ACTIVE', target: 'SELECTED' }, { type: 'MODIFY_BP', amount: 3000, target: 'SELECTED' }], 0, { selectedTargets: [], addedFromLook: false }, callback);
                 return;
             }
             if (trig.type === 'FINAL' || def.triggerText?.includes('[ファイナル]')) {
@@ -5796,8 +6804,7 @@ injectEngineUI() {
                     document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(s => {
                         const top = this.getTopCardInSlot(s);
                         if (!top) return;
-                        const isTrigNagumo = this.getBaseCardId(top.dataset?.cardId) === 'UA43BT/SMD-1-058' || this.getBaseCardId(top.dataset?.cardId) === 'UAPR/SMD-1-058';
-                        if (this.canRaidOntoSlot(def, s) || isTrigNagumo) raidTargets.push(top);
+                        if (this.canRaidOntoSlot(def, s, { isTrigger: true })) raidTargets.push(top);
                     });
                 }
 
@@ -5885,6 +6892,7 @@ injectEngineUI() {
                 if (cards.length === 0) return false;
                 const c = cards[cards.length - 1];
                 this.moveCardToZone(c, handArea);
+                this.drawCountThisTurn = (this.drawCountThisTurn || 0) + 1;
             }
             if (typeof playSound === 'function') playSound('draw');
             return true;
@@ -5910,6 +6918,10 @@ injectEngineUI() {
         moveCardToZone(cardEl, destZone) {
             if (!cardEl || !destZone) return;
             const prevParent = cardEl.parentElement;
+            const prevFromHand = prevParent && prevParent.id === 'my-hand-area';
+            const prevFromLife = prevParent && prevParent.id === 'my-life-area';
+            const prevFromField = !!(prevParent && prevParent.closest && prevParent.closest('#my-front-line, #my-energy-line'));
+            const wasSilenced = prevFromField && this.isCardSilenced(cardEl);
             destZone.appendChild(cardEl);
             cardEl.classList.remove('rest', 'in-life', 'is-flipped');
             cardEl.style.setProperty('--tilt', '0deg');
@@ -5927,6 +6939,36 @@ injectEngineUI() {
             if (prevParent && !prevParent.id.includes('modal')) recalcStacking(prevParent);
             updateSlotCounts();
             broadcastMyState();
+
+            // C1/C4/D1: 區域移動狀態追蹤與生命週期鉤子
+            const destId = destZone.id || '';
+            const sc = this.getCardScript(cardEl);
+            if (prevFromHand && destId === 'my-outside-area') {
+                this.discardedHandThisTurn = true;
+                if (sc && typeof sc.onDiscardedFromHand === 'function') {
+                    sc.onDiscardedFromHand(this, cardEl);
+                }
+            }
+            if (prevParent && prevParent.id === 'my-outside-area' && destId === 'my-hand-area') {
+                this.recoveredFromOutsideToHandThisTurn = true;
+                if (sc && typeof sc.onRecoveredFromOutsideToHand === 'function') {
+                    sc.onRecoveredFromOutsideToHand(this, cardEl);
+                }
+            }
+            if (prevFromLife && destId === 'my-hand-area') {
+                this.tookLifeToHandThisTurn = true;
+            }
+            if (prevFromField && !destZone.closest?.('#my-front-line, #my-energy-line') && !wasSilenced) {
+                if (destId === 'my-hand-area' && sc && typeof sc.onBouncedToHand === 'function') {
+                    sc.onBouncedToHand(this, cardEl);
+                }
+                if (destId === 'my-outside-area' && sc && typeof sc.onPlacedToOutsideFromField === 'function') {
+                    sc.onPlacedToOutsideFromField(this, cardEl);
+                }
+                if (sc && typeof sc.onLeaveField === 'function') {
+                    sc.onLeaveField(this, cardEl, destId);
+                }
+            }
         }
 
         getSlotTopCards(selector) {
@@ -5958,29 +7000,59 @@ injectEngineUI() {
             const topCard = this.getTopCardInSlot(slot) || cards[cards.length - 1];
             const underCards = cards.filter(c => c !== topCard);
             const outsideArea = document.getElementById('my-outside-area');
+            const removeArea = document.getElementById('my-remove-area');
             const topRt = this.getRuntime(topCard);
+            const topDef = this.getCardDef(topCard);
+            const topScr = this.getCardScript(topCard);
 
             const doRetire = () => {
                 if (topRt) {
                     topRt.lastRaidBases = underCards.filter(uc => !uc.classList.contains('is-flipped'));
                     topRt.hadFacedownUnder = underCards.some(uc => uc.classList.contains('is-flipped'));
                 }
+                // B2/D1: 追蹤本回合我方退場角色名稱與場域卡退場
+                if (topDef && topDef.type === 'FIELD') {
+                    this.retiredFieldThisTurn = true;
+                }
+                if (topDef && topDef.type === 'CHARACTER') {
+                    this.retiredCharNamesThisTurn = this.retiredCharNamesThisTurn || [];
+                    if (topDef.name) this.retiredCharNamesThisTurn.push(topDef.name);
+                    const irTop = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, topDef) : null;
+                    if (Array.isArray(irTop?.aliases)) irTop.aliases.forEach(a => this.retiredCharNamesThisTurn.push(a));
+                    if (Array.isArray(topDef.aliases)) topDef.aliases.forEach(a => this.retiredCharNamesThisTurn.push(a));
+                }
+                // B4: 檢查離場目的區替換（如 STG-1-011 離場時改置於移除區）
+                let destArea = outsideArea;
+                if (!this.isCardSilenced(topCard)) {
+                    const irTop = window.UAV3Bridge ? window.UAV3Bridge.getV3IR(this, topDef) : null;
+                    if (topScr && typeof topScr.onBeforeLeaveField === 'function') {
+                        const overrideDest = topScr.onBeforeLeaveField(this, topCard, 'OUTSIDE');
+                        if (overrideDest === 'REMOVE' && removeArea) destArea = removeArea;
+                    } else if (irTop?.replaceLeaveDest && window.UAV3Bridge) {
+                        const rld = irTop.replaceLeaveDest;
+                        const condOk = !rld.when || window.UAV3Bridge.evalCondition(this, rld.when, topCard, {});
+                        if (condOk && rld.dest === 'REMOVE' && removeArea) destArea = removeArea;
+                    }
+                }
+
                 updateBpDisplay(slot, 0);
                 underCards.forEach(uc => this.moveCardToZone(uc, outsideArea));
-                this.moveCardToZone(topCard, outsideArea);
+                this.moveCardToZone(topCard, destArea);
 
                 this.triggerCardAbilities(topCard, 'ON_RETIRE', () => {
                     if (topRt) topRt.isRaided = false;
-                    this.updateEnergyHUD();
-                    broadcastMyState();
-                    if (onComplete) onComplete();
+                    // C4: 通知場上友軍退場監聽（如 GMR-1-032 バイラスの死骸）
+                    this.dispatchFieldTiming('ON_ALLY_RETIRED', 'onAllyRetired', () => {
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                        if (onComplete) onComplete();
+                    }, { retiredCardEl: topCard, retiredDef: topDef });
                 });
                 this.updateEnergyHUD();
                 broadcastMyState();
             };
 
-            const topScr = this.getCardScript(topCard);
-            if (topScr && typeof topScr.onBeforeRetire === 'function') {
+            if (!this.isCardSilenced(topCard) && topScr && typeof topScr.onBeforeRetire === 'function') {
                 if (topScr.onBeforeRetire(this, topCard, slot, doRetire) === true) {
                     if (onComplete) onComplete();
                     return;
@@ -5990,18 +7062,26 @@ injectEngineUI() {
         }
 
         triggerAttackEnd(attackerCard) {
-            if (!attackerCard || !attackerCard.parentElement || !attackerCard.closest('#my-front-line')) return;
+            const finish = () => {
+                // B2: 派發全場友軍攻擊結束監聽（如 STG-1-046、GMR-1-048）
+                this.dispatchFieldTiming('ON_ALLY_ATTACK_END', 'onAllyAttackEnd', () => {
+                    this.updateEnergyHUD();
+                    broadcastMyState();
+                }, { attackerCardEl: attackerCard });
+            };
+            if (!attackerCard || !attackerCard.parentElement || !attackerCard.closest('#my-front-line, #my-energy-line') || this.isCardSilenced(attackerCard)) {
+                finish();
+                return;
+            }
             const rt = this.getRuntime(attackerCard);
             const sc = this.getCardScript(attackerCard);
             const raidOk = !sc?.requireRaided || !!rt?.isRaided;
-            const finish = () => {
-                this.updateEnergyHUD();
-                broadcastMyState();
-            };
             if (sc && raidOk && typeof sc.onAttackEnd === 'function') {
                 sc.onAttackEnd(this, attackerCard, finish);
-            } else if (window.UAV3Bridge) {
-                window.UAV3Bridge.tryTriggerV3(this, attackerCard, 'ON_ATTACK_END', finish);
+            } else if (window.UAV3Bridge && window.UAV3Bridge.tryTriggerV3(this, attackerCard, 'ON_ATTACK_END', finish)) {
+                return;
+            } else {
+                finish();
             }
         }
 
@@ -6322,6 +7402,212 @@ injectEngineUI() {
             }
         }
 
+        // B7: 發動 [起動メイン] 時通知對手（觸發對手前線監聽卡如 BCV-1-008）
+        notifyActivatedMain() {
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_ACTIVATED_MAIN' });
+            }
+        }
+
+        // B7: 特殊勝利結算（如 BCV-1-028 クリフォトの樹）
+        declareSpecialWin(reason = '卡片特殊勝利效果') {
+            this.specialWinner = 'MY';
+            this.winReason = reason;
+            showCenterAlert('', '特殊勝利！', reason, '#f1c40f');
+            sendSystemChat(`[特殊勝利] 達成特殊勝利條件（${reason}），獲得對戰勝利！`);
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'DECLARE_SPECIAL_WIN', reason });
+            }
+        }
+
+        // B8/B6: 施加對手下回合移動限制規則（如 SMD-1-080）
+        grantOppMoveRule(rule) {
+            this.oppNextTurnMoveRule = rule || null;
+            sendSystemChat('[規則引擎] 對手下一個回合的移動階段規則已受卡片效果限制！');
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'GRANT_OPP_MOVE_RULE', rule });
+            }
+        }
+
+        // B6: 要求對手將前線角色移動至能源線（支援滿格移至移除區與 CANNOT_MOVE 鎖定，如 BCV-1-108、STG-1-056）
+        requestMoveOpponentFrontToEnergy(oppCardEl, opts = {}, onDone = null) {
+            const oppSlot = oppCardEl?.parentElement;
+            if (!oppSlot) { if (onDone) onDone(); return; }
+            const def = this.getCardDef(oppCardEl);
+            const lockCannotMove = !!opts.lockCannotMove;
+            const removeOnFullEnergy = !!opts.removeOnFullEnergy;
+            sendSystemChat(`[規則引擎] 要求對手將前線的【${def?.name || '角色'}】移動至能源線${lockCannotMove ? '（並鎖定移動）' : ''}！`);
+            if (conn && isConnected) {
+                conn.send({
+                    type: 'ENGINE_EVENT',
+                    subType: 'FORCE_MOVE_TO_ENERGY_SLOT',
+                    slotId: oppSlot.id.replace('opp-', 'my-'),
+                    lockCannotMove,
+                    removeOnFullEnergy
+                });
+                if (onDone) onDone();
+            } else if (this.isSoloTestMode) {
+                const oppEnSlots = Array.from(document.querySelectorAll('#opp-energy-line .slot'));
+                let emptyEn = oppEnSlots.find(s => s.querySelectorAll('.card').length === 0);
+                const doMove = (targetEn) => {
+                    if (!targetEn) { if (onDone) onDone(); return; }
+                    const stack = Array.from(oppSlot.querySelectorAll('.card'));
+                    updateBpDisplay(oppSlot, 0);
+                    stack.forEach(c => { targetEn.appendChild(c); c.style.position = 'absolute'; c.style.left = '0px'; c.style.top = '0px'; });
+                    if (typeof recalcStacking === 'function') { recalcStacking(oppSlot); recalcStacking(targetEn); }
+                    if (lockCannotMove) {
+                        const r = this.getRuntime(oppCardEl);
+                        if (r) { r.persistentKeywords = r.persistentKeywords || {}; r.persistentKeywords.CANNOT_MOVE = true; }
+                    }
+                    this.updateEnergyHUD();
+                    if (onDone) onDone();
+                };
+                if (emptyEn) {
+                    doMove(emptyEn);
+                } else if (removeOnFullEnergy) {
+                    const enTops = this.getSlotTopCards('#opp-energy-line .slot');
+                    const oppRem = document.getElementById('opp-remove-area');
+                    if (enTops.length > 0 && oppRem) {
+                        const victim = enTops[0];
+                        const vSlot = victim.parentElement;
+                        Array.from(vSlot.querySelectorAll('.card')).forEach(c => this.moveCardToZone(c, c === victim ? oppRem : document.getElementById('opp-outside-area')));
+                        doMove(vSlot);
+                    } else { if (onDone) onDone(); }
+                } else {
+                    if (onDone) onDone();
+                }
+            } else {
+                if (onDone) onDone();
+            }
+        }
+
+        // B6/B8: 對對手場上角色施加效果修飾器（如 SILENCE、CANNOT_MOVE、CANNOT_ATTACK、CANNOT_BLOCK）
+        requestApplyOpponentModifier(oppCardEl, kind, value = 1, expiresAt = 'END_OF_TURN') {
+            const oppSlot = oppCardEl?.parentElement;
+            if (!oppSlot) return;
+            const applyLocal = (targetEl) => {
+                const rt = this.getRuntime(targetEl);
+                if (!rt) return;
+                const bag = expiresAt === 'NEXT_OWNER_TURN_START' ? (rt.persistentKeywords = rt.persistentKeywords || {}) : (rt.tempKeywords = rt.tempKeywords || {});
+                bag[kind] = value ?? true;
+                if (kind === 'SILENCE') rt.silenced = true;
+            };
+            applyLocal(oppCardEl);
+            if (conn && isConnected) {
+                conn.send({
+                    type: 'ENGINE_EVENT',
+                    subType: 'FORCE_APPLY_MODIFIER',
+                    slotId: oppSlot.id.replace('opp-', 'my-'),
+                    kind,
+                    value: value ?? 1,
+                    expiresAt
+                });
+            }
+            this.renderKeywordBadgesOnBoard();
+        }
+
+        // B8: 將對手突襲角色最上層送至場外（留下基底，如 BCV-1-053）
+        requestDeraidOpponentCard(oppCardEl) {
+            const oppSlot = oppCardEl?.parentElement;
+            if (!oppSlot) return;
+            const def = this.getCardDef(oppCardEl);
+            sendSystemChat(`[規則引擎] 將對手突襲狀態【${def?.name || '角色'}】的最上層卡片置於場外！`);
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'FORCE_DERAID_SLOT', slotId: oppSlot.id.replace('opp-', 'my-') });
+            } else if (this.isSoloTestMode) {
+                const oppOut = document.getElementById('opp-outside-area');
+                if (oppOut) {
+                    const cards = Array.from(oppSlot.querySelectorAll('.card'));
+                    if (cards.length > 1) {
+                        const top = this.getTopCardInSlot(oppSlot) || cards[cards.length - 1];
+                        const wasRest = top.classList.contains('rest');
+                        this.moveCardToZone(top, oppOut);
+                        const newTop = this.getTopCardInSlot(oppSlot);
+                        if (newTop) {
+                            const nRt = this.getRuntime(newTop);
+                            if (nRt) nRt.isRaided = false;
+                            if (wasRest) newTop.classList.add('rest');
+                        }
+                        if (typeof recalcStacking === 'function') recalcStacking(oppSlot);
+                    }
+                }
+            }
+        }
+
+        // B8: 要求對手公開全部手牌供我方檢視（如 SMD-1-037）
+        requestOppHandReveal(onDone = null) {
+            if (conn && isConnected) {
+                this._pendingOppHandRevealCb = onDone;
+                conn.send({ type: 'ENGINE_EVENT', subType: 'REQUEST_OPP_HAND_REVEAL' });
+                showSysMsg('已要求對手公開手牌...');
+            } else if (this.isSoloTestMode) {
+                const oppHand = Array.from(document.querySelectorAll('#opp-hand-area .card'));
+                if (oppHand.length === 0) {
+                    showSysMsg('[測試] 對手手牌為 0 張。');
+                    if (onDone) onDone();
+                    return;
+                }
+                this.promptModal({
+                    title: '檢視對手公開手牌',
+                    desc: `對手目前手牌共 ${oppHand.length} 張：`,
+                    cards: oppHand,
+                    customButtons: [{ label: '確認完畢', color: '#4f739e', onClick: () => { if (onDone) onDone(); } }]
+                });
+            } else {
+                if (onDone) onDone();
+            }
+        }
+
+        // B8: 將對手場上角色置於對手牌組頂端（如 SMD-1-079 我方選擇頂端）
+        requestTopOpponentCard(oppCardEl) {
+            const oppSlot = oppCardEl?.parentElement;
+            if (!oppSlot) return;
+            const def = this.getCardDef(oppCardEl);
+            sendSystemChat(`[規則引擎] 對手的【${def?.name || '角色'}】被置於對手牌組頂端！`);
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'FORCE_TOP_SLOT', slotId: oppSlot.id.replace('opp-', 'my-') });
+            } else if (this.isSoloTestMode) {
+                const oppDeck = document.getElementById('opp-deck-area');
+                const oppOut = document.getElementById('opp-outside-area');
+                if (oppDeck) {
+                    const cards = Array.from(oppSlot.querySelectorAll('.card'));
+                    const top = this.getTopCardInSlot(oppSlot) || cards[cards.length - 1];
+                    const under = cards.filter(c => c !== top);
+                    updateBpDisplay(oppSlot, 0);
+                    under.forEach(uc => this.moveCardToZone(uc, oppOut));
+                    oppDeck.appendChild(top);
+                    top.classList.add('is-flipped');
+                    top.classList.remove('rest', 'in-life');
+                    if (typeof recalcStacking === 'function') { recalcStacking(oppDeck); recalcStacking(oppSlot); }
+                }
+            }
+        }
+
+        // B8: 讓對手自行選擇將指定場上角色置於其牌組頂端或底端（如 SMD-1-079 無南雲時）
+        requestOpponentChooseTopOrBottom(oppCardEl, onDone = null) {
+            const oppSlot = oppCardEl?.parentElement;
+            if (!oppSlot) { if (onDone) onDone(); return; }
+            const def = this.getCardDef(oppCardEl);
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'REQUEST_CHOOSE_TOP_OR_BOTTOM', slotId: oppSlot.id.replace('opp-', 'my-') });
+                sendSystemChat(`[規則引擎] 請對手選擇將【${def?.name || '角色'}】置於牌組頂端或底端！`);
+                if (onDone) onDone();
+            } else if (this.isSoloTestMode) {
+                this.promptModal({
+                    title: `【測試】模擬對手選擇：${def?.name || '角色'}`,
+                    desc: '對手選擇將此角色置於其牌組頂端或底端：',
+                    cards: [oppCardEl],
+                    customButtons: [
+                        { label: '置於牌組頂端', color: '#4f739e', onClick: () => { this.requestTopOpponentCard(oppCardEl); if (onDone) onDone(); } },
+                        { label: '置於牌組底端', color: '#8d7cc4', onClick: () => { this.requestBottomOpponentCard(oppCardEl); if (onDone) onDone(); } }
+                    ]
+                });
+            } else {
+                this.requestBottomOpponentCard(oppCardEl);
+                if (onDone) onDone();
+            }
+        }
+
         promptModal({ title, desc, cards = [], cardFilterFn = null, selectCount = 1, upTo = false, showOrderNumbers = false, customButtons = [], onConfirm = null }) {
             const modal = document.getElementById('ua-prompt-modal');
             const titleEl = document.getElementById('ua-prompt-title');
@@ -6528,6 +7814,16 @@ handleNetworkEvent(data) {
                     const slot = document.getElementById(data.slotId);
                     const top = this.getTopCardInSlot(slot);
                     const rt = top ? this.getRuntime(top) : null;
+                    if (top && rt?.tempKeywords?.SURVIVE_BATTLE_LOSS) {
+                        delete rt.tempKeywords.SURVIVE_BATTLE_LOSS;
+                        showSysMsg(`【${this.getCardDef(top)?.name || '角色'}】發動效果：本次戰鬥敗北不退場！`);
+                        break;
+                    }
+                    const protRet = top ? this.getCardProtections(top) : null;
+                    if (top && (protRet?.immuneRetire || protRet?.immuneLeave)) {
+                        showSysMsg(`【${this.getCardDef(top)?.name || '角色'}】不受對手退場／離場效果影響！`);
+                        break;
+                    }
                     if (top && (rt?.persistentKeywords?.REPLACE_LEAVE_WITH_BOUNCE || rt?.tempKeywords?.REPLACE_LEAVE_WITH_BOUNCE)) {
                         showSysMsg(`【${this.getCardDef(top)?.name || '角色'}】發動離場替代效果：改為返回手牌！`);
                         this.bounceSlotTopCardToHand(slot);
@@ -6545,6 +7841,12 @@ handleNetworkEvent(data) {
                 case 'FORCE_BOUNCE_SLOT': {
                     if (!this.isValidMySlotId(data.slotId)) return;
                     const slot = document.getElementById(data.slotId);
+                    const topB = this.getTopCardInSlot(slot);
+                    const protB = topB ? this.getCardProtections(topB) : null;
+                    if (topB && (protB?.immuneBounce || protB?.immuneLeave)) {
+                        showSysMsg(`【${this.getCardDef(topB)?.name || '角色'}】不受彈回手牌效果影響！`);
+                        break;
+                    }
                     if (slot) this.bounceSlotTopCardToHand(slot);
                     break;
                 }
@@ -6583,6 +7885,11 @@ handleNetworkEvent(data) {
                     const slot = document.getElementById(data.slotId);
                     const topCheck = this.getTopCardInSlot(slot);
                     const rtCheck = topCheck ? this.getRuntime(topCheck) : null;
+                    const protRem = topCheck ? this.getCardProtections(topCheck) : null;
+                    if (topCheck && (protRem?.immuneRemove || protRem?.immuneLeave)) {
+                        showSysMsg(`【${this.getCardDef(topCheck)?.name || '角色'}】不受置入移除區效果影響！`);
+                        break;
+                    }
                     if (topCheck && (rtCheck?.persistentKeywords?.REPLACE_LEAVE_WITH_BOUNCE || rtCheck?.tempKeywords?.REPLACE_LEAVE_WITH_BOUNCE)) {
                         showSysMsg(`【${this.getCardDef(topCheck)?.name || '角色'}】發動離場替代效果：改為返回手牌！`);
                         this.bounceSlotTopCardToHand(slot);
@@ -6865,7 +8172,10 @@ handleNetworkEvent(data) {
                     break;
                 }
                 case 'OPP_TRIGGER_REVEAL': {
-                    if (data.activated === true) this.triggerActivatedThisTurn = true;
+                    if (data.activated === true) {
+                        this.triggerActivatedThisTurn = true;
+                        this.oppTriggeredThisTurn = true;
+                    }
                     const trigStr = String(data.triggerText || '');
                     if (data.activated === true && typeof window.playCardEffectAnim === 'function') {
                         const isSp = trigStr.includes('[スペシャル]');
@@ -6920,9 +8230,486 @@ handleNetworkEvent(data) {
                         this._queuedOppEvents.push(data);
                         break;
                     }
-                    this.processMyLifeDamage(data.count);
+                    this.processMyLifeDamage(data.count, data.blockedTriggers || []);
                     break;
+                case 'OPP_ATTACK_PHASE_END': {
+                    this.handleOppAttackPhaseEnd();
+                    break;
+                }
+                case 'OPP_ACTIVATED_MAIN': {
+                    // B7: 對手發動 [起動メイン] 時，觸發我方場上監聽卡（如 BCV-1-008）
+                    this.dispatchFieldTiming('ON_OPP_ACTIVATED_MAIN', 'onOppActivatedMain', () => {
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                    });
+                    break;
+                }
+                case 'FORCE_MOVE_TO_ENERGY_SLOT': {
+                    if (!this.isValidMySlotId(data.slotId)) return;
+                    const srcSlot = document.getElementById(data.slotId);
+                    const topCard = this.getTopCardInSlot(srcSlot);
+                    if (!topCard) break;
+                    const prot = this.getCardProtections(topCard);
+                    if (prot.immuneLeave || prot.immuneOppMove) {
+                        showSysMsg(`【${this.getCardDef(topCard)?.name || '角色'}】不受對手離場／移動效果影響！`);
+                        break;
+                    }
+                    const enSlots = Array.from(document.querySelectorAll('#my-energy-line .slot'));
+                    const emptyEn = enSlots.find(s => s.querySelectorAll('.card').length === 0);
+                    const finishMove = (dstSlot) => {
+                        if (!dstSlot) return;
+                        this.moveSlotCard(srcSlot, dstSlot, { isMovePhase: false });
+                        if (data.lockCannotMove) {
+                            const rt = this.getRuntime(topCard);
+                            if (rt) {
+                                rt.persistentKeywords = rt.persistentKeywords || {};
+                                rt.persistentKeywords.CANNOT_MOVE = true;
+                            }
+                        }
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                    };
+                    if (emptyEn) {
+                        finishMove(emptyEn);
+                    } else if (data.removeOnFullEnergy) {
+                        const enTops = this.getSlotTopCards('#my-energy-line .slot');
+                        const remArea = document.getElementById('my-remove-area');
+                        const outArea = document.getElementById('my-outside-area');
+                        if (enTops.length > 0 && remArea) {
+                            this.promptModal({
+                                title: '能源線已滿：移至移除區',
+                                desc: '能源線沒有空位，請選擇 1 張我方能源線的卡片置於【移除區】，再將前線角色移入：',
+                                cards: enTops,
+                                selectCount: 1,
+                                upTo: false,
+                                onConfirm: (sel) => {
+                                    const picked = sel[0] || enTops[0];
+                                    const freeSlot = picked.parentElement;
+                                    Array.from(freeSlot.querySelectorAll('.card')).forEach(c => {
+                                        this.moveCardToZone(c, c === picked ? remArea : outArea);
+                                    });
+                                    finishMove(freeSlot);
+                                }
+                            });
+                        }
+                    }
+                    break;
+                }
+                case 'FORCE_APPLY_MODIFIER': {
+                    if (!this.isValidMySlotId(data.slotId)) return;
+                    const slot = document.getElementById(data.slotId);
+                    const top = this.getTopCardInSlot(slot);
+                    if (top && data.kind) {
+                        const rt = this.getRuntime(top);
+                        const bag = data.expiresAt === 'NEXT_OWNER_TURN_START' ? (rt.persistentKeywords = rt.persistentKeywords || {}) : (rt.tempKeywords = rt.tempKeywords || {});
+                        bag[data.kind] = data.value ?? true;
+                        if (data.kind === 'SILENCE') rt.silenced = true;
+                        showSysMsg(`對手效果：【${this.getCardDef(top)?.name || '角色'}】受到 ${data.kind} 效果影響！`);
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                    }
+                    break;
+                }
+                case 'FORCE_DERAID_SLOT': {
+                    if (!this.isValidMySlotId(data.slotId)) return;
+                    const slot = document.getElementById(data.slotId);
+                    const cards = slot ? Array.from(slot.querySelectorAll('.card')) : [];
+                    const outside = document.getElementById('my-outside-area');
+                    if (cards.length > 1 && outside) {
+                        const top = this.getTopCardInSlot(slot) || cards[cards.length - 1];
+                        const wasRest = top.classList.contains('rest');
+                        this.moveCardToZone(top, outside);
+                        const newTop = this.getTopCardInSlot(slot);
+                        if (newTop) {
+                            const nRt = this.getRuntime(newTop);
+                            if (nRt) nRt.isRaided = false;
+                            if (wasRest) newTop.classList.add('rest');
+                        }
+                        if (typeof recalcStacking === 'function') recalcStacking(slot);
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                    }
+                    break;
+                }
+                case 'FORCE_TOP_SLOT': {
+                    if (!this.isValidMySlotId(data.slotId)) return;
+                    const slot = document.getElementById(data.slotId);
+                    const topCheck = this.getTopCardInSlot(slot);
+                    const rtCheck = topCheck ? this.getRuntime(topCheck) : null;
+                    if (topCheck && (rtCheck?.persistentKeywords?.REPLACE_LEAVE_WITH_BOUNCE || rtCheck?.tempKeywords?.REPLACE_LEAVE_WITH_BOUNCE)) {
+                        showSysMsg(`【${this.getCardDef(topCheck)?.name || '角色'}】發動離場替代效果：改為返回手牌！`);
+                        this.bounceSlotTopCardToHand(slot);
+                        break;
+                    }
+                    const cards = slot ? Array.from(slot.querySelectorAll('.card')) : [];
+                    const deck = document.getElementById('my-deck-area');
+                    const outside = document.getElementById('my-outside-area');
+                    if (cards.length > 0 && deck) {
+                        const top = this.getTopCardInSlot(slot) || cards[cards.length - 1];
+                        const under = cards.filter(c => c !== top);
+                        updateBpDisplay(slot, 0);
+                        under.forEach(uc => this.moveCardToZone(uc, outside));
+                        deck.appendChild(top);
+                        top.classList.add('is-flipped');
+                        top.classList.remove('rest', 'in-life');
+                        top.style.position = 'absolute';
+                        recalcStacking(deck);
+                        recalcStacking(slot);
+                        updateSlotCounts();
+                        this.updateEnergyHUD();
+                        broadcastMyState();
+                    }
+                    break;
+                }
+                case 'REQUEST_CHOOSE_TOP_OR_BOTTOM': {
+                    if (!this.isValidMySlotId(data.slotId)) return;
+                    const slot = document.getElementById(data.slotId);
+                    const topCard = this.getTopCardInSlot(slot);
+                    if (!topCard) break;
+                    const cDef = this.getCardDef(topCard);
+                    this.promptModal({
+                        title: `選擇放回牌組位置：${cDef?.name || '角色'}`,
+                        desc: '對手效果要求你選擇將此角色置於自己牌組頂端或牌組底端：',
+                        cards: [topCard],
+                        customButtons: [
+                            { label: '置於自己牌組頂端', color: '#4f739e', onClick: () => this.handleNetworkEvent({ subType: 'FORCE_TOP_SLOT', slotId: data.slotId }) },
+                            { label: '置於自己牌組底端', color: '#8d7cc4', onClick: () => this.handleNetworkEvent({ subType: 'FORCE_BOTTOM_SLOT', slotId: data.slotId }) }
+                        ]
+                    });
+                    break;
+                }
+                case 'REQUEST_OPP_HAND_REVEAL': {
+                    const handCards = Array.from(document.querySelectorAll('#my-hand-area .card')).map(c => ({
+                        networkId: c.dataset.networkId,
+                        cardId: c.dataset.cardId,
+                        name: this.getCardDef(c)?.name || c.dataset.cardId,
+                        imageUrl: c.querySelector('.card-front img')?.src || this.getCardDef(c)?.imageUrl || ''
+                    }));
+                    if (conn && isConnected) {
+                        conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_HAND_VIEW_ONLY_RESPONSE', cards: handCards });
+                    }
+                    break;
+                }
+                case 'OPP_HAND_VIEW_ONLY_RESPONSE': {
+                    const list = data.cards || [];
+                    const doneCb = this._pendingOppHandRevealCb;
+                    this._pendingOppHandRevealCb = null;
+                    if (list.length === 0) {
+                        showSysMsg('對手手牌為 0 張。');
+                        if (doneCb) doneCb();
+                        break;
+                    }
+                    const modal = document.getElementById('ua-prompt-modal');
+                    const titleEl = document.getElementById('ua-prompt-title');
+                    const descEl = document.getElementById('ua-prompt-desc');
+                    const cardsBox = document.getElementById('ua-prompt-cards');
+                    const actionsBox = document.getElementById('ua-prompt-actions');
+                    if (!modal || !cardsBox || !actionsBox) { if (doneCb) doneCb(); break; }
+                    titleEl.innerText = '對手公開手牌';
+                    descEl.innerText = `對手目前手牌共 ${list.length} 張：`;
+                    cardsBox.innerHTML = '';
+                    actionsBox.innerHTML = '';
+                    list.forEach(item => {
+                        const w = document.createElement('div');
+                        w.style.cssText = 'width:110px; border-radius:8px; overflow:hidden; border:2px solid rgba(255,255,255,0.3); background:#14162a; display:flex; flex-direction:column;';
+                        const img = document.createElement('img');
+                        img.src = item.imageUrl || '';
+                        img.style.cssText = 'width:110px; height:154px; object-fit:cover; display:block;';
+                        img.onerror = function () { if (typeof window.handleImgError === 'function') window.handleImgError(this, item.cardId || ''); };
+                        const lbl = document.createElement('div');
+                        lbl.style.cssText = 'font-size:11px; color:#eee; padding:3px 4px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;';
+                        lbl.textContent = item.name || item.cardId || '';
+                        w.appendChild(img);
+                        w.appendChild(lbl);
+                        cardsBox.appendChild(w);
+                    });
+                    const okBtn = document.createElement('button');
+                    okBtn.className = 'start-btn';
+                    okBtn.innerText = '確認完畢';
+                    okBtn.onclick = () => { modal.style.display = 'none'; if (doneCb) doneCb(); };
+                    actionsBox.appendChild(okBtn);
+                    modal.style.display = 'block';
+                    break;
+                }
+                case 'GRANT_OPP_MOVE_RULE': {
+                    this.myPendingMoveRule = data.rule || null;
+                    showSysMsg('對手效果：我方下一個回合的移動階段規則已受限制！');
+                    break;
+                }
+                case 'DECLARE_SPECIAL_WIN': {
+                    this.specialWinner = 'OPP';
+                    this.winReason = data.reason || '對手達成特殊勝利條件';
+                    showCenterAlert('', '對手特殊勝利', this.winReason, '#c1596f');
+                    sendSystemChat(`[特殊勝利] 對手達成特殊勝利條件（${this.winReason}）！`);
+                    break;
+                }
+                // C5: 對手效果要求我方抽牌（SYN-1-087/088/045）
+                case 'FORCE_OPP_DRAW': {
+                    const cnt = Math.max(1, parseInt(data.count, 10) || 1);
+                    this.drawCards(cnt);
+                    showSysMsg(`對手效果：我方抽 ${cnt} 張牌！`);
+                    this.updateEnergyHUD();
+                    broadcastMyState();
+                    break;
+                }
+                // C5: 對手要求我方選留 1 張手牌並公開其餘（SYN-1-045 ボーンドウル）
+                case 'REQUEST_OPP_HAND_REVEAL_EXCEPT_ONE': {
+                    const handCards = Array.from(document.querySelectorAll('#my-hand-area .card'));
+                    const sendRevealed = (keepCard) => {
+                        const revealed = handCards.filter(c => c !== keepCard).map(c => ({
+                            networkId: c.dataset.networkId,
+                            cardId: c.dataset.cardId,
+                            name: this.getCardDef(c)?.name || c.dataset.cardId,
+                            imageUrl: c.querySelector('.card-front img')?.src || this.getCardDef(c)?.imageUrl || ''
+                        }));
+                        if (conn && isConnected) {
+                            conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_HAND_EXCEPT_ONE_RESPONSE', cards: revealed });
+                        }
+                    };
+                    if (handCards.length <= 1) { sendRevealed(handCards[0] || null); break; }
+                    this.promptModal({
+                        title: 'ボーンドウル：保留 1 張手牌',
+                        desc: '請選擇 1 張要保留不公開的手牌，其餘手牌將公開給對手：',
+                        cards: handCards, selectCount: 1, upTo: false,
+                        onConfirm: (sel) => sendRevealed(sel[0] || handCards[0])
+                    });
+                    break;
+                }
+                case 'OPP_HAND_EXCEPT_ONE_RESPONSE': {
+                    const list = data.cards || [];
+                    if (list.length === 0) { showSysMsg('對手沒有可公開的手牌。'); break; }
+                    const modal = document.getElementById('ua-prompt-modal');
+                    const titleEl = document.getElementById('ua-prompt-title');
+                    const descEl = document.getElementById('ua-prompt-desc');
+                    const cardsBox = document.getElementById('ua-prompt-cards');
+                    const actionsBox = document.getElementById('ua-prompt-actions');
+                    if (!modal || !cardsBox || !actionsBox) break;
+                    titleEl.innerText = 'ボーンドウル：指定對手公開手牌棄置';
+                    descEl.innerText = '可指定 1 張對手公開的手牌置於場外（若棄置則對手抽 1 張）：';
+                    cardsBox.innerHTML = ''; actionsBox.innerHTML = '';
+                    let pickedId = null;
+                    list.forEach(item => {
+                        const w = document.createElement('div');
+                        w.style.cssText = 'width:110px; border-radius:8px; overflow:hidden; border:3px solid rgba(255,255,255,0.25); cursor:pointer; background:#14162a;';
+                        w.innerHTML = `<img src="${item.imageUrl || ''}" style="width:110px;height:154px;object-fit:cover;display:block;"><div style="font-size:11px;color:#eee;padding:3px 4px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${item.name || ''}</div>`;
+                        w.onclick = () => { pickedId = item.networkId; Array.from(cardsBox.children).forEach(ch => ch.style.borderColor = 'rgba(255,255,255,0.25)'); w.style.borderColor = '#00ffcc'; };
+                        cardsBox.appendChild(w);
+                    });
+                    const okBtn = document.createElement('button');
+                    okBtn.className = 'start-btn'; okBtn.innerText = '棄置選定手牌（對手抽 1）';
+                    okBtn.onclick = () => {
+                        modal.style.display = 'none';
+                        if (pickedId) {
+                            this.oppDiscardedHandThisTurn = true;
+                            if (conn && isConnected) conn.send({ type: 'ENGINE_EVENT', subType: 'FORCE_DISCARD_HAND_BY_NETID', networkId: pickedId, drawAfter: 1 });
+                        }
+                    };
+                    const skipBtn = document.createElement('button');
+                    skipBtn.className = 'ctrl-btn'; skipBtn.innerText = '不棄置';
+                    skipBtn.onclick = () => { modal.style.display = 'none'; };
+                    actionsBox.appendChild(okBtn); actionsBox.appendChild(skipBtn);
+                    modal.style.display = 'block';
+                    break;
+                }
+                case 'FORCE_DISCARD_HAND_BY_NETID': {
+                    const target = Array.from(document.querySelectorAll('#my-hand-area .card')).find(c => c.dataset.networkId === data.networkId);
+                    const out = document.getElementById('my-outside-area');
+                    if (target && out) {
+                        this.moveCardToZone(target, out);
+                        if (data.drawAfter > 0) this.drawCards(data.drawAfter);
+                        this.updateEnergyHUD(); broadcastMyState();
+                    }
+                    break;
+                }
+                // C5: 清除對手指定卡槽下所有墊底卡（EVA-1-035 Mark.06）
+                case 'FORCE_DISCARD_UNDER_CARDS': {
+                    if (!this.isValidMySlotId(data.slotId)) return;
+                    const slot = document.getElementById(data.slotId);
+                    const out = document.getElementById('my-outside-area');
+                    if (!slot || !out) break;
+                    const cards = Array.from(slot.querySelectorAll('.card'));
+                    const top = this.getTopCardInSlot(slot) || cards[cards.length - 1];
+                    cards.filter(c => c !== top).forEach(uc => this.moveCardToZone(uc, out));
+                    if (top && this.getRuntime(top)) this.getRuntime(top).isRaided = false;
+                    if (typeof recalcStacking === 'function') recalcStacking(slot);
+                    this.updateEnergyHUD(); broadcastMyState();
+                    break;
+                }
+                // C5: 對手二選一退場 BP>=minBp 否則我方抽 N（AND-1-062 ジュイス）
+                case 'REQUEST_OPP_RETIRE_OR_DRAW': {
+                    const minBp = data.minBp || 3000;
+                    const drawCnt = data.drawCount || 2;
+                    const cands = this.getSlotTopCards('#my-front-line .slot').filter(c => this.getEffectiveCardBp(c) >= minBp);
+                    const decline = () => {
+                        if (conn && isConnected) conn.send({ type: 'ENGINE_EVENT', subType: 'OPP_DECLINED_RETIRE_DRAW', drawCount: drawCnt });
+                    };
+                    if (cands.length === 0) { decline(); break; }
+                    this.promptModal({
+                        title: `ジュイス：選擇退場 BP${minBp}+ 角色或讓對手抽 ${drawCnt} 張`,
+                        desc: `你可以選擇 1 張我方前線 BP ${minBp} 以上的角色退場；若不退場，對手將抽最多 ${drawCnt} 張牌：`,
+                        cards: cands, selectCount: 1, upTo: true,
+                        customButtons: [{ label: `不退場（讓對手抽 ${drawCnt} 張）`, color: '#7f8c8d', onClick: decline }],
+                        onConfirm: (sel) => {
+                            if (sel.length > 0) this.retireCardFromSlot(sel[0].parentElement);
+                            else decline();
+                        }
+                    });
+                    break;
+                }
+                case 'OPP_DECLINED_RETIRE_DRAW': {
+                    const maxD = data.drawCount || 2;
+                    this.promptModal({
+                        title: 'ジュイス：對手未退場角色',
+                        desc: `請選擇要抽取的張數（最多 ${maxD} 張）：`,
+                        cards: [],
+                        customButtons: [maxD, 1, 0].filter((v, i, a) => a.indexOf(v) === i && v <= maxD).map(n => ({
+                            label: n === 0 ? '不抽牌' : `抽 ${n} 張`,
+                            color: n === 0 ? '#7f8c8d' : '#4f9678',
+                            onClick: () => { if (n > 0) this.drawCards(n); }
+                        }))
+                    });
+                    break;
+                }
+                // C5: 對手兩卡槽互換位置（SAO-1-033 無制限地形操作）
+                case 'FORCE_SWAP_SLOTS': {
+                    if (!this.isValidMySlotId(data.slotA) || !this.isValidMySlotId(data.slotB)) return;
+                    const sA = document.getElementById(data.slotA);
+                    const sB = document.getElementById(data.slotB);
+                    if (sA && sB) this.swapSlotCards(sA, sB, { isMovePhase: false });
+                    break;
+                }
+                // D4: 對手場外 N 張置於牌底（IYS-1-033 最猛勝、SHY-1-058）
+                case 'FORCE_OPP_OUTSIDE_TO_DECK_BOTTOM': {
+                    const cnt = Math.max(1, parseInt(data.count, 10) || 1);
+                    const outPool = Array.from(document.querySelectorAll('#my-outside-area .card')).filter(c => {
+                        if (!data.typeFilter) return true;
+                        const d = this.getCardDef(c);
+                        if (data.typeFilter === 'EVENT') return this.isCardTreatedAsEvent(d);
+                        return d?.type === data.typeFilter;
+                    });
+                    if (outPool.length === 0) break;
+                    const pickN = Math.min(cnt, outPool.length);
+                    this.promptModal({
+                        title: `對手效果：場外 ${pickN} 張置於牌底`,
+                        desc: `請選擇 ${pickN} 張我方場外${data.typeFilter === 'EVENT' ? '事件卡' : '卡片'}置於牌組底端：`,
+                        cards: outPool, selectCount: pickN, upTo: false,
+                        onConfirm: (sel) => { this.promptOrderCardsToDeck(sel, 'BOTTOM'); }
+                    });
+                    break;
+                }
+                // D4: 對手看牌頂 1 張，若無 Trigger 可公開加手牌（SHY-1-029 ペペシャ）
+                case 'REQUEST_OPP_REVEAL_TOP_NO_TRIG_TO_HAND': {
+                    const deck = Array.from(document.querySelectorAll('#my-deck-area .card'));
+                    if (deck.length === 0) break;
+                    const top = deck[deck.length - 1];
+                    const tDef = this.getCardDef(top);
+                    const hasTrig = !!(tDef?.compiledRules?.trigger || (tDef?.triggerText && tDef.triggerText !== '-'));
+                    if (hasTrig) {
+                        showSysMsg(`對手效果：檢視牌頂【${tDef?.name || ''}】（具 Trigger，放回牌頂）。`);
+                        break;
+                    }
+                    this.promptModal({
+                        title: `ペペシャ：牌頂無 Trigger 卡【${tDef?.name || ''}】`,
+                        desc: '此卡不具 Trigger，是否公開並加入手牌？',
+                        cards: [top],
+                        customButtons: [
+                            { label: '公開並加入手牌', color: '#4f9678', onClick: () => { this.recordDeckReveal(top); this.moveCardToZone(top, document.getElementById('my-hand-area')); } },
+                            { label: '放回牌頂', color: '#7f8c8d', onClick: () => {} }
+                        ]
+                    });
+                    break;
+                }
             }
+        }
+
+        // D4: 對手場外放牌底與牌頂公開輔助方法
+        requestOppOutsideToDeckBottom({ count = 1, typeFilter = null } = {}) {
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'FORCE_OPP_OUTSIDE_TO_DECK_BOTTOM', count, typeFilter });
+                showSysMsg(`已通知對手將場外 ${count} 張${typeFilter === 'EVENT' ? '事件卡' : '卡片'}置於牌底。`);
+            } else {
+                showSysMsg(`[測試] 對手場外 ${count} 張置於牌底`);
+            }
+        }
+
+        requestOppRevealTopNoTrigToHand() {
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'REQUEST_OPP_REVEAL_TOP_NO_TRIG_TO_HAND' });
+            } else {
+                showSysMsg('[測試] 已通知對手檢視牌頂 1 張（無 Trigger 可加入手牌）');
+            }
+        }
+
+        // C5: 對手互動請求輔助方法（SYN / EVA / SAO / AND）
+        requestOppDraw(count = 1) {
+            const cnt = Math.max(1, parseInt(count, 10) || 1);
+            if (this.replaceOppDrawWithSelf) {
+                this.drawCards(cnt);
+                showSysMsg(`クラウディア替代效果：改由我方抽 ${cnt} 張牌！`);
+                return;
+            }
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'FORCE_OPP_DRAW', count: cnt });
+                showSysMsg(`已通知對手抽 ${cnt} 張牌。`);
+            } else {
+                showSysMsg(`[測試] 對手抽 ${cnt} 張牌`);
+            }
+        }
+
+        requestOppRevealHandExceptOne() {
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'REQUEST_OPP_HAND_REVEAL_EXCEPT_ONE' });
+                showSysMsg('已請求對手保留 1 張手牌並公開其餘手牌...');
+            } else {
+                showSysMsg('[測試] 已發送ボーンドウル公開對手手牌請求');
+            }
+        }
+
+        requestOppDiscardUnderCards(oppCardEl) {
+            const slot = oppCardEl?.parentElement;
+            if (!slot || !slot.id.startsWith('opp-')) return;
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'FORCE_DISCARD_UNDER_CARDS', slotId: slot.id.replace('opp-', 'my-') });
+            } else if (this.isSoloTestMode) {
+                const out = document.getElementById('opp-outside-area');
+                const cards = Array.from(slot.querySelectorAll('.card'));
+                const top = this.getTopCardInSlot(slot) || cards[cards.length - 1];
+                if (out) cards.filter(c => c !== top).forEach(uc => this.moveCardToZone(uc, out));
+            }
+        }
+
+        requestOppChoiceRetireOrDraw(opts = {}) {
+            const minBp = opts.minBp || 3000;
+            const drawCount = opts.drawCount || 2;
+            if (conn && isConnected) {
+                conn.send({ type: 'ENGINE_EVENT', subType: 'REQUEST_OPP_RETIRE_OR_DRAW', minBp, drawCount });
+                showSysMsg(`已通知對手決定是否退場 BP ${minBp}+ 角色（否則我方抽 ${drawCount} 張）...`);
+            } else if (this.isSoloTestMode) {
+                this.drawCards(drawCount);
+                showSysMsg(`[測試] 假敵人未退場，我方抽 ${drawCount} 張牌！`);
+            }
+        }
+
+        requestSwapOppSlots(oppSlotA, oppSlotB) {
+            if (!oppSlotA || !oppSlotB) return;
+            if (conn && isConnected) {
+                conn.send({
+                    type: 'ENGINE_EVENT',
+                    subType: 'FORCE_SWAP_SLOTS',
+                    slotA: oppSlotA.id.replace('opp-', 'my-'),
+                    slotB: oppSlotB.id.replace('opp-', 'my-')
+                });
+            } else if (this.isSoloTestMode) {
+                this.swapSlotCards(oppSlotA, oppSlotB, { isMovePhase: false });
+            }
+        }
+
+        // C1: 觸發場外卡片之 [起動メイン][場外にある場合]（如 EVA-1-075 碇シンジ）
+        activateOutsideMain(cardEl) {
+            if (!cardEl || cardEl.parentElement?.id !== 'my-outside-area') return false;
+            const sc = this.getCardScript(cardEl);
+            if (!sc || typeof sc.activateMainFromOutside !== 'function') return false;
+            return sc.activateMainFromOutside(this, cardEl) !== false;
         }
     }
 

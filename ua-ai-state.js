@@ -323,8 +323,16 @@
         }
 
         evalV3Continuous(card, slotId = null) {
-            const out = { bpDelta: 0, impact: 0, damage: 0, snipe: false, step: false, doubleAttack: false, doubleBlock: false, impactNullify: false, unblockableMaxBp: 0, unblockableMinBp: 0, cannotBlock: false, cannotAttack: false, genEnergyBonus: 0 };
+            const out = {
+                bpDelta: 0, impact: 0, damage: 0, snipe: false, step: false,
+                doubleAttack: false, doubleBlock: false, impactNullify: false,
+                unblockableMaxBp: 0, unblockableMinBp: 0, cannotBlock: false, cannotAttack: false,
+                immuneToBpMinus: false, untargetableByOpp: false, mustBlock: false,
+                stripsImpactNullify: false, freeExtraDraw: false, generateEnergyInFront: false,
+                genEnergyBonus: 0
+            };
             if (!card || !card.def) return out;
+            if (card.silenced || card.tempKeywords?.SILENCE || card.persistentKeywords?.SILENCE) return out;
             const ir = this.getV3IR(card.def);
             if (!ir) return out;
             const kw = ir.staticKeywords || {};
@@ -339,6 +347,11 @@
             out.unblockableMinBp = kw.unblockableMinBp || 0;
             out.cannotBlock = !!kw.cannotBlock;
             out.cannotAttack = !!kw.cannotAttack;
+            out.immuneToBpMinus = !!kw.immuneToBpMinus;
+            out.untargetableByOpp = !!kw.untargetableByOpp;
+            out.mustBlock = !!kw.mustBlock;
+            out.stripsImpactNullify = !!kw.stripsImpactNullify;
+            out.generateEnergyInFront = !!ir.generateEnergyInFront;
 
             const applyRule = (r) => {
                 if (r.bpDelta) out.bpDelta += r.bpDelta;
@@ -355,6 +368,14 @@
                 if (r.grantImpactNullify) out.impactNullify = true;
                 if (r.grantCannotBlock) out.cannotBlock = true;
                 if (r.grantCannotAttack) out.cannotAttack = true;
+                if (r.grantImmuneToBpMinus) out.immuneToBpMinus = true;
+                if (r.grantUntargetableByOpp) out.untargetableByOpp = true;
+                if (r.grantMustBlock) out.mustBlock = true;
+                if (r.grantStripsImpactNullify) out.stripsImpactNullify = true;
+                if (r.freeExtraDraw) out.freeExtraDraw = true;
+                if (r.generateEnergyInFront) out.generateEnergyInFront = true;
+                if (r.grantUnblockableMaxBp) out.unblockableMaxBp = Math.max(out.unblockableMaxBp, r.grantUnblockableMaxBp);
+                if (r.grantUnblockableMinBp) out.unblockableMinBp = out.unblockableMinBp ? Math.min(out.unblockableMinBp, r.grantUnblockableMinBp) : r.grantUnblockableMinBp;
                 if (r.genEnergyDelta) out.genEnergyBonus += r.genEnergyDelta.count || 0;
             };
             const isBpCond = (c) => c && (c.type === 'SELF_BP_GTE' || c.type === 'SELF_BP_LTE' || (c.type === 'AND' && (c.all || []).some(isBpCond)) || (c.type === 'OR' && (c.any || []).some(isBpCond)));
@@ -727,10 +748,263 @@
             return true;
         }
 
+        // B9: 無 DOM 版 v3 IR 步驟執行器（讓單人打電腦 AI 也能直接執行 Layer 1 編譯結果）
+        executeV3StepsForAI(sourceCard, sourceSlotId, steps, ctx, brain, difficulty, outgoingEvents, logs) {
+            if (!Array.isArray(steps) || steps.length === 0) return;
+            ctx.vars = ctx.vars || {};
+            ctx.selected = ctx.selected || [];
+            const pickTargets = (step) => {
+                if (step.target === 'SELF') return sourceSlotId ? [{ owner: 'MY', slotId: sourceSlotId, card: sourceCard }] : [];
+                if (step.fromVar && ctx.vars[step.fromVar]) return Array.isArray(ctx.vars[step.fromVar]) ? ctx.vars[step.fromVar] : [ctx.vars[step.fromVar]];
+                return ctx.selected || [];
+            };
+            for (const step of steps) {
+                if (!step || !step.op) continue;
+                switch (step.op) {
+                    case 'IF': {
+                        const ok = this.evalV3Cond(step.condition, sourceCard, sourceSlotId);
+                        this.executeV3StepsForAI(sourceCard, sourceSlotId, ok ? step.thenSteps : (step.elseSteps || []), ctx, brain, difficulty, outgoingEvents, logs);
+                        break;
+                    }
+                    case 'DRAW': {
+                        const n = Math.min(step.count || 1, this.deck.length);
+                        for (let i = 0; i < n; i++) this.hand.push(this.deck.pop());
+                        if (n > 0) logs.push(`[電腦效果 v3] 【${sourceCard.def.name}】抽 ${n} 張牌`);
+                        break;
+                    }
+                    case 'MILL_DECK': {
+                        const n = Math.min(step.count || 1, this.deck.length);
+                        for (let i = 0; i < n; i++) this.outside.push(this.deck.pop());
+                        break;
+                    }
+                    case 'ACTIVATE_AP': {
+                        this.activateAp(step.count || 1);
+                        break;
+                    }
+                    case 'SET_ACTIVE': {
+                        pickTargets(step).forEach(t => { if (t.owner === 'MY' && t.card) t.card.isRest = false; });
+                        break;
+                    }
+                    case 'SET_REST': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_REST_SLOT', slotId: t.slotId });
+                            else if (t.card) t.card.isRest = true;
+                        });
+                        break;
+                    }
+                    case 'FREEZE': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_FREEZE_SLOT', slotId: t.slotId });
+                        });
+                        break;
+                    }
+                    case 'MODIFY_BP': {
+                        const amt = step.amount || 0;
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP' && t.mirror) {
+                                const newMod = (t.mirror.bpMod || 0) + amt;
+                                t.mirror.bpMod = newMod;
+                                t.mirror.effectiveBp = Math.max(0, (t.mirror.def?.bp || 0) + newMod);
+                                outgoingEvents.push({ type: 'UPDATE_OPP_BP', slotId: t.slotId, bp: newMod });
+                                if (t.mirror.effectiveBp <= 0) {
+                                    outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_RETIRE_SLOT', slotId: t.slotId });
+                                    this.playerMirror.front[t.slotId] = null;
+                                }
+                            } else if (t.slotId && Object.prototype.hasOwnProperty.call(this.bpMods, t.slotId)) {
+                                this.bpMods[t.slotId] = (this.bpMods[t.slotId] || 0) + amt;
+                                if (step.expiresAt === 'NEXT_OWNER_TURN_START' && t.card) {
+                                    t.card.persistentBp = (t.card.persistentBp || 0) + amt;
+                                }
+                            }
+                        });
+                        break;
+                    }
+                    case 'GRANT_MODIFIER': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'MY' && t.card) {
+                                const bag = step.expiresAt === 'NEXT_OWNER_TURN_START'
+                                    ? (t.card.persistentKeywords = t.card.persistentKeywords || {})
+                                    : (t.card.tempKeywords = t.card.tempKeywords || {});
+                                if (step.kind === 'GRANT_IMPACT') bag.IMPACT = Math.max(bag.IMPACT || 0, step.value || 1);
+                                else if (step.kind === 'GRANT_IMPACT_PLUS') bag.IMPACT_PLUS = (bag.IMPACT_PLUS || 0) + (step.value || 1);
+                                else if (step.kind === 'GRANT_DAMAGE') bag.DAMAGE = Math.max(bag.DAMAGE || 1, step.value || 2);
+                                else if (step.kind === 'GRANT_DOUBLE_ATTACK') bag.DOUBLE_ATTACK = true;
+                                else if (step.kind === 'GRANT_DOUBLE_BLOCK') bag.DOUBLE_BLOCK = true;
+                                else if (step.kind === 'GRANT_SNIPE') bag.SNIPE = true;
+                                else if (step.kind === 'GRANT_IMPACT_NULLIFY') bag.IMPACT_NULLIFY = true;
+                                else if (step.kind === 'UNBLOCKABLE_MIN_BP') bag.UNBLOCKABLE_MIN_BP = step.value;
+                                else if (step.kind === 'UNBLOCKABLE_MAX_BP') bag.UNBLOCKABLE_MAX_BP = step.value;
+                                else if (step.kind === 'MUST_BLOCK') bag.MUST_BLOCK = true;
+                            } else if (t.owner === 'OPP') {
+                                outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_APPLY_MODIFIER', slotId: t.slotId, kind: step.kind, value: step.value ?? 1, expiresAt: step.expiresAt || 'END_OF_TURN' });
+                            }
+                        });
+                        break;
+                    }
+                    case 'SILENCE': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') {
+                                outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_APPLY_MODIFIER', slotId: t.slotId, kind: 'SILENCE', value: 1, expiresAt: step.expiresAt || 'NEXT_OWNER_TURN_START' });
+                            }
+                        });
+                        break;
+                    }
+                    case 'CHOOSE_TARGET': {
+                        const isOpp = (step.owner || 'OPP') === 'OPP';
+                        const line = step.line || 'FRONT';
+                        const maxC = step.max ?? 1;
+                        const cands = [];
+                        if (isOpp) {
+                            const slots = line === 'ENERGY' ? ENERGY_SLOTS : (line === 'FIELD' ? [...FRONT_SLOTS, ...ENERGY_SLOTS] : FRONT_SLOTS);
+                            slots.forEach(sid => {
+                                const m = this.playerMirror?.front?.[sid] || this.playerMirror?.energy?.[sid];
+                                if (!m || !m.def || m.def.type !== 'CHARACTER') return;
+                                if (step.filter?.maxBp !== undefined && (m.effectiveBp ?? m.def.bp ?? 0) > step.filter.maxBp) return;
+                                cands.push({ owner: 'OPP', slotId: sid, mirror: m, score: m.effectiveBp ?? m.def.bp ?? 0 });
+                            });
+                            cands.sort((a, b) => b.score - a.score);
+                        } else {
+                            const slots = line === 'ENERGY' ? ENERGY_SLOTS : (line === 'FIELD' ? [...FRONT_SLOTS, ...ENERGY_SLOTS] : FRONT_SLOTS);
+                            slots.forEach(sid => {
+                                const c = this.getSlotTop(sid);
+                                if (!c || !c.def) return;
+                                if (step.filter?.excludeSelf && c === sourceCard) return;
+                                if (step.filter?.nameIncludes && !(c.def.name || '').includes(step.filter.nameIncludes)) return;
+                                cands.push({ owner: 'MY', slotId: sid, card: c, score: this.getEffectiveBp(sid) });
+                            });
+                            cands.sort((a, b) => b.score - a.score);
+                        }
+                        const picked = cands.slice(0, maxC);
+                        ctx.selected = picked;
+                        if (step.storeAs) ctx.vars[step.storeAs] = picked;
+                        break;
+                    }
+                    case 'RETIRE': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') {
+                                outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_RETIRE_SLOT', slotId: t.slotId });
+                                if (this.playerMirror?.front?.[t.slotId]) this.playerMirror.front[t.slotId] = null;
+                                logs.push(`[電腦效果 v3] 【${sourceCard.def.name}】使我方角色退場！`);
+                            } else if (t.slotId) {
+                                this.forceMoveSlotCard(t.slotId, 'OUTSIDE');
+                            }
+                        });
+                        break;
+                    }
+                    case 'RETIRE_SELF': {
+                        if (sourceSlotId) this.forceMoveSlotCard(sourceSlotId, 'OUTSIDE');
+                        break;
+                    }
+                    case 'BOUNCE_SELECTED': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') {
+                                outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_BOUNCE_SLOT', slotId: t.slotId });
+                                if (this.playerMirror?.front?.[t.slotId]) this.playerMirror.front[t.slotId] = null;
+                            } else if (t.slotId) {
+                                this.forceMoveSlotCard(t.slotId, 'HAND');
+                            }
+                        });
+                        break;
+                    }
+                    case 'TO_DECK_BOTTOM': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') {
+                                outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_BOTTOM_SLOT', slotId: t.slotId });
+                                if (this.playerMirror?.front?.[t.slotId]) this.playerMirror.front[t.slotId] = null;
+                            }
+                        });
+                        break;
+                    }
+                    case 'REMOVE_SELECTED': {
+                        pickTargets(step).forEach(t => {
+                            if (t.owner === 'OPP') {
+                                outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'FORCE_REMOVE_SLOT', slotId: t.slotId });
+                                if (this.playerMirror?.front?.[t.slotId]) this.playerMirror.front[t.slotId] = null;
+                            }
+                        });
+                        break;
+                    }
+                    case 'DEAL_DAMAGE': {
+                        outgoingEvents.push({ type: 'ENGINE_EVENT', subType: 'TAKE_LIFE_DAMAGE', count: step.count || 1 });
+                        break;
+                    }
+                    case 'DISCARD_HAND': {
+                        const cnt = Math.min(step.count || 1, this.hand.length);
+                        if (cnt > 0 && brain && typeof brain.decideDiscard === 'function') {
+                            const idxs = brain.decideDiscard(this, this.hand, cnt, difficulty);
+                            this.discardHandByIndices(idxs, 'OUTSIDE');
+                        }
+                        break;
+                    }
+                    case 'LOOK_TOP': {
+                        const cnt = Math.min(step.count || 1, this.deck.length);
+                        if (cnt === 0) break;
+                        const looked = [];
+                        for (let i = 0; i < cnt; i++) looked.push(this.deck.pop());
+                        const pickMax = step.pickMax ?? 1;
+                        const picked = [];
+                        const rest = [];
+                        for (const c of looked) {
+                            const ok = !step.pickFilter || ((!step.pickFilter.nameIncludes || (c.def?.name || '').includes(step.pickFilter.nameIncludes)) && (!step.pickFilter.type || c.def?.type === step.pickFilter.type));
+                            if (ok && picked.length < pickMax) picked.push(c);
+                            else rest.push(c);
+                        }
+                        if (step.pickDest === 'HAND') picked.forEach(c => this.hand.push(c));
+                        else if (step.pickDest === 'OUTSIDE') picked.forEach(c => this.outside.push(c));
+                        else picked.forEach(c => this.deck.push(c));
+                        if (step.setVarIfPicked) ctx.vars[step.setVarIfPicked] = picked.length > 0;
+                        if (step.restDest === 'OUTSIDE') rest.forEach(c => this.outside.push(c));
+                        else if (step.restDest === 'TOP') rest.forEach(c => this.deck.push(c));
+                        else rest.forEach(c => this.deck.unshift(c));
+                        break;
+                    }
+                    case 'CHOOSE_BRANCH': {
+                        const branches = (step.branches || []).filter(b => !b.when || this.evalV3Cond(b.when, sourceCard, sourceSlotId));
+                        if (branches.length > 0) {
+                            this.executeV3StepsForAI(sourceCard, sourceSlotId, branches[0].steps, ctx, brain, difficulty, outgoingEvents, logs);
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+        }
+
         resolveCardEffects(sourceCard, sourceSlotId, timing, brain, difficulty = 'normal', precompiledActions = null) {
             const outgoingEvents = [];
             const logs = [];
             if (!sourceCard || !sourceCard.def) return { outgoingEvents, logs };
+            if (sourceCard.silenced || sourceCard.tempKeywords?.SILENCE || sourceCard.persistentKeywords?.SILENCE) return { outgoingEvents, logs };
+
+            // B9: 若卡片具備 v3 IR（_s === 1 全自動或新時機），優先以確定性 v3 IR 步驟執行
+            if (!precompiledActions) {
+                const v3TimingMap = {
+                    ON_PLAY: 'onPlay', ON_ATTACK: 'onAttack', ON_ATTACK_END: 'onAttackEnd',
+                    ON_BLOCK: 'onBlock', ON_BLOCKED: 'onBlocked', ON_UNBLOCKED: 'onUnblocked',
+                    ON_BATTLE_WIN: 'onBattleWin', ON_RETIRE: 'onRetire',
+                    ON_ATTACK_PHASE_END: 'onAttackPhaseEnd', ON_TURN_END: 'onTurnEnd',
+                    CONTINUOUS: 'onEventPlay'
+                };
+                const v3Prop = v3TimingMap[timing];
+                const ir = this.getV3IR(sourceCard.def);
+                if (ir && v3Prop && (ir._s === 1 || ['ON_BATTLE_WIN', 'ON_UNBLOCKED', 'ON_BLOCKED', 'ON_ATTACK_END', 'ON_ATTACK_PHASE_END', 'ON_TURN_END'].includes(timing))) {
+                    const isFront = FRONT_SLOTS.includes(sourceSlotId);
+                    const isEnergy = ENERGY_SLOTS.includes(sourceSlotId);
+                    const list = Array.isArray(ir[v3Prop]) ? ir[v3Prop] : [];
+                    const matchedV3 = list.filter(ab => {
+                        if (ab.requireRaided && !sourceCard.isRaided) return false;
+                        if (ab.requireFrontLine && !isFront) return false;
+                        if (ab.requireEnergyLine && !isEnergy) return false;
+                        if (ab.when && !this.evalV3Cond(ab.when, sourceCard, sourceSlotId)) return false;
+                        return true;
+                    });
+                    if (matchedV3.length > 0 || ir._s === 1) {
+                        matchedV3.forEach(ab => this.executeV3StepsForAI(sourceCard, sourceSlotId, ab.steps, {}, brain, difficulty, outgoingEvents, logs));
+                        return { outgoingEvents, logs };
+                    }
+                }
+            }
 
             const actionLists = [];
             if (precompiledActions) {
