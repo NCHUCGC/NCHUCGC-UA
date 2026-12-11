@@ -7,20 +7,27 @@
    3. 對戰桌 (body.in-battle.mobile-battle) 保留橫向並動態填滿寬螢幕，加大 HUD/按鈕/彈窗與觸控區。
    ========================================================================== */
 
-/* ---------- 0. 解除非對戰頁面的直向封鎖：僅對戰桌 (body.in-battle) 要求橫向 ---------- */
+/* ---------- 0. 全站解除直向封鎖：手機直向對戰改用原生實體桌墊排版 ---------- */
 @media screen and (orientation: portrait) {
-    body:not(.in-battle) #portrait-warning {
+    body:not(.in-battle) #portrait-warning,
+    body.mobile-portrait-battle #portrait-warning {
         display: none !important;
     }
-    body:not(.in-battle) #app-canvas {
+    body:not(.in-battle) #app-canvas,
+    body.mobile-portrait-battle #app-canvas {
         display: flex !important;
     }
-    body.in-battle #portrait-warning {
-        display: flex !important;
-        gap: 14px;
-        font-size: 20px !important;
-        line-height: 1.5;
+    body.in-battle:not(.mobile-portrait-battle) #portrait-warning {
+        display: none !important;
     }
+}
+
+/* 桌機隱藏手機專屬操作列 */
+#mobile-battle-bar {
+    display: none;
+}
+#mobile-battle-bar .hidden {
+    display: none !important;
 }
 
 /* 桌機隱藏手機專屬構築切換列 */
@@ -915,7 +922,7 @@ body.mobile-flow #home-disclaimer-footer {
 }
 
 
-/* ---------- 6. 對戰介面進階升級：即時戰況列、行動流、可出牌/可攻擊發光 ---------- */
+/* ---------- 6. 對戰介面進階升級：即時戰況列、行動流、可出牌/可攻擊發光（與 theme-playmat.css 統一暖炭灰＋牌面白） ---------- */
 #battle-tactical-bar {
     position: absolute;
     top: 6px;
@@ -925,17 +932,16 @@ body.mobile-flow #home-disclaimer-footer {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 12px;
+    padding: 5px 14px;
     border-radius: 999px;
-    background: rgba(13, 17, 32, 0.86);
-    border: 1px solid rgba(138, 162, 214, 0.32);
+    background: rgba(28, 26, 24, 0.94);
+    border: 1px solid var(--rule, #47413a);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(8px);
     pointer-events: none;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
-    color: #e6ecf8;
+    color: var(--paper, #efe9dd);
 }
 .btb-seg {
     display: inline-flex;
@@ -945,17 +951,16 @@ body.mobile-flow #home-disclaimer-footer {
 .btb-sep {
     width: 1px;
     height: 14px;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--rule, #47413a);
 }
-.btb-turn.mine { color: #5ef2a6; }
-.btb-turn.opp { color: #ff7a90; }
-.btb-turn.neutral { color: #a7b8de; }
-.btb-life.my { color: #7ae5b5; }
-.btb-life.opp { color: #ff8ca0; }
-.btb-vs { color: #727b96; font-size: 10px; font-weight: 600; }
+.btb-turn.mine { color: var(--paper, #efe9dd); }
+.btb-turn.opp { color: #ff8d84; }
+.btb-turn.neutral { color: var(--paper-dim, #a79f92); }
+.btb-life.my { color: #7fcf97; }
+.btb-life.opp { color: #ff8d84; }
+.btb-vs { color: var(--paper-dim, #a79f92); font-size: 10px; font-weight: 600; }
 .btb-life.danger {
-    color: #ff4d6d !important;
-    text-shadow: 0 0 8px rgba(255, 77, 109, 0.75);
+    color: #e5483e !important;
     animation: btbPulse 1.1s ease-in-out infinite;
 }
 .btb-en-chip {
@@ -964,12 +969,12 @@ body.mobile-flow #home-disclaimer-footer {
     padding: 1px 6px;
     border-radius: 999px;
     border: 1px solid currentColor;
-    background: rgba(0, 0, 0, 0.35);
+    background: rgba(18, 16, 14, 0.72);
     font-size: 11px;
     font-weight: 800;
 }
 .btb-ap-label {
-    color: #c7b8f5;
+    color: var(--paper-dim, #a79f92);
     font-size: 11px;
     margin-right: 2px;
 }
@@ -978,29 +983,29 @@ body.mobile-flow #home-disclaimer-footer {
     height: 9px;
     border-radius: 50%;
     display: inline-block;
-    border: 1px solid rgba(255, 255, 255, 0.25);
+    border: 1px solid var(--rule, #47413a);
 }
 .btb-ap-dot.on {
-    background: #b388ff;
-    border-color: #e1ccff;
-    box-shadow: 0 0 6px rgba(179, 136, 255, 0.85);
+    background: var(--paper, #efe9dd);
+    border-color: var(--paper, #efe9dd);
+    box-shadow: 0 0 6px rgba(239, 233, 221, 0.7);
 }
 .btb-ap-dot.used {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(167, 159, 146, 0.22);
 }
 .btb-ap-dot.locked {
     background: transparent;
     border-style: dashed;
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--rule, #47413a);
 }
 .btb-next-btn {
     width: 100%;
     padding: 8px 6px !important;
     font-size: 13px !important;
-    font-weight: 800 !important;
-    background: linear-gradient(135deg, #2b4c7e, #3d6cb9) !important;
-    border: 1px solid #6c93c7 !important;
-    color: #ffffff !important;
+    font-weight: 900 !important;
+    background: var(--paper, #efe9dd) !important;
+    border: 1px solid var(--paper, #efe9dd) !important;
+    color: var(--ink, #1c1a18) !important;
 }
 .btb-next-btn:disabled {
     opacity: 0.45;
@@ -1016,14 +1021,14 @@ body.mobile-flow #home-disclaimer-footer {
     pointer-events: none;
 }
 .baf-item {
-    background: rgba(12, 16, 30, 0.78);
-    border-left: 3px solid #6fb897;
-    color: #dce6fa;
+    background: rgba(28, 26, 24, 0.9);
+    border-left: 3px solid var(--paper-dim, #a79f92);
+    color: var(--paper, #efe9dd);
     padding: 4px 8px;
     border-radius: 0 6px 6px 0;
     font-size: 11px;
     line-height: 1.35;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
     transition: opacity 0.4s ease, transform 0.4s ease;
 }
 .baf-item.baf-fade {
@@ -1291,9 +1296,749 @@ body.mobile-battle #btn-quick-extra-draw {
     padding: 7px 16px;
     font-size: 13px;
 }
-.ua-bp-float.minus { color: #ff5c7a; }
+.ua-bp-float.minus { color: #e5483e; }
 @keyframes uaBpFloatUp {
     0%   { opacity: 0; transform: translate(-50%, 10px) scale(0.8); }
     20%  { opacity: 1; transform: translate(-50%, -6px) scale(1.15); }
     100% { opacity: 0; transform: translate(-50%, -40px) scale(1); }
+}
+
+/* ==========================================================================
+   8. 手機原生直向實體桌墊模式 (body.mobile-portrait-battle) ＋ 兩段點擊操作列
+   100% 沿用 theme-playmat.css（深綠桌墊 --felt / 暖炭灰 --ink / 牌面白 --paper）
+   ========================================================================== */
+
+/* 桌墊上的「兩段點擊」發光目標格（暖米白與暖金，不走藍紫霓虹） */
+.slot.ua-tap-slot-ready {
+    border: 2px solid var(--paper, #efe9dd) !important;
+    background-color: rgba(239, 233, 221, 0.16) !important;
+    box-shadow: 0 0 0 2px rgba(239, 233, 221, 0.35), inset 0 0 12px rgba(239, 233, 221, 0.18) !important;
+}
+.slot.ua-tap-slot-raid {
+    border: 2px solid var(--c-yellow, #efb92c) !important;
+    background-color: rgba(239, 185, 44, 0.2) !important;
+    box-shadow: 0 0 0 2px rgba(239, 185, 44, 0.48), inset 0 0 12px rgba(239, 185, 44, 0.25) !important;
+}
+.slot.ua-tap-slot-move {
+    border: 2px solid #7fcf97 !important;
+    background-color: rgba(61, 164, 92, 0.22) !important;
+    box-shadow: 0 0 0 2px rgba(127, 207, 151, 0.45), inset 0 0 12px rgba(61, 164, 92, 0.22) !important;
+}
+.slot[data-tap-badge]::after {
+    content: attr(data-tap-badge);
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 1500;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--paper, #efe9dd);
+    color: var(--ink, #1c1a18);
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.04em;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65);
+    pointer-events: none;
+    white-space: nowrap;
+}
+.slot.ua-tap-slot-raid[data-tap-badge]::after {
+    background: var(--c-yellow, #efb92c);
+    color: var(--ink, #1c1a18);
+}
+
+/* 手機橫向模式：將 #mobile-battle-bar 固定於手牌上方 */
+body.mobile-battle #mobile-battle-bar {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    left: 50%;
+    bottom: 138px;
+    transform: translateX(-50%);
+    width: min(860px, 66%);
+    z-index: 10028;
+    background: rgba(38, 35, 31, 0.96);
+    border: 1px solid var(--rule, #47413a);
+    border-radius: 12px;
+    padding: 8px 10px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+    gap: 6px;
+}
+
+/* ---------- 手機原生直向實體桌墊 (body.mobile-portrait-battle) ---------- */
+body.mobile-portrait-battle {
+    overflow: hidden;
+    background: #12100f !important;
+}
+
+body.mobile-portrait-battle #app-canvas {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    margin: 0 !important;
+    transform: none !important;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important;
+    box-sizing: border-box !important;
+    background: #12100f !important;
+    box-shadow: none !important;
+}
+
+body.mobile-portrait-battle #game-scene {
+    width: 100% !important;
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+}
+
+body.mobile-portrait-battle #board-viewport {
+    position: relative !important;
+    flex: 1 1 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 0 !important;
+    background: #12100f !important;
+    overflow: hidden !important;
+}
+
+/* 隱藏桌機浮動控件，全部整合進實體桌墊與底部暖炭灰操作列 */
+body.mobile-portrait-battle #hotkey-guide,
+body.mobile-portrait-battle #hud-right-stack,
+body.mobile-portrait-battle .cam-ctrl-box,
+body.mobile-portrait-battle #my-match-actions,
+body.mobile-portrait-battle .hud-top,
+body.mobile-portrait-battle #my-look-zone,
+body.mobile-portrait-battle #btn-quick-extra-draw,
+body.mobile-portrait-battle #battle-action-feed,
+body.mobile-portrait-battle #btn-chat-toggle {
+    display: none !important;
+}
+
+/* 聊天室若從「更多」開啟時置中浮出 */
+body.mobile-portrait-battle #chat-wrapper {
+    position: fixed !important;
+    top: 46px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    z-index: 100450 !important;
+}
+body.mobile-portrait-battle #chat-panel {
+    width: min(92vw, 360px) !important;
+    height: 260px !important;
+    background: var(--ink-2, #26231f) !important;
+    border: 1px solid var(--rule, #47413a) !important;
+}
+
+/* 1. 頂部即時戰況條（靜態貼頂，不遮擋桌墊） */
+body.mobile-portrait-battle #battle-tactical-bar {
+    position: relative !important;
+    top: auto !important;
+    left: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    border-radius: 0 !important;
+    border: none !important;
+    border-bottom: 1px solid var(--rule, #47413a) !important;
+    background: var(--ink-2, #26231f) !important;
+    padding: 6px 10px !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    font-size: 11.5px !important;
+    flex-shrink: 0 !important;
+    box-shadow: none !important;
+    overflow-x: auto !important;
+    scrollbar-width: none !important;
+}
+body.mobile-portrait-battle #battle-tactical-bar::-webkit-scrollbar {
+    display: none;
+}
+
+/* 2. 中央深綠實體桌墊（保留真實桌墊的深綠絨布感與暖米白印刷格線） */
+body.mobile-portrait-battle #game-table-inner {
+    position: relative !important;
+    inset: auto !important;
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    transform: none !important;
+    perspective: none !important;
+    display: flex !important;
+    align-items: stretch !important;
+    justify-content: center !important;
+    padding: 5px 6px !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+}
+
+body.mobile-portrait-battle .battlefield {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: 540px !important;
+    margin: 0 auto !important;
+    padding: 6px 7px !important;
+    gap: 5px !important;
+    transform: none !important;
+    border-radius: 14px !important;
+    border: 1.5px solid rgba(239, 233, 221, 0.36) !important;
+    border-bottom: 4px solid #122821 !important;
+    background: var(--felt, #1b3a31) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    box-sizing: border-box !important;
+}
+
+body.mobile-portrait-battle .board-divider {
+    width: 100% !important;
+    height: 1.5px !important;
+    margin: 1px 0 !important;
+    flex-shrink: 0 !important;
+    background: rgba(239, 233, 221, 0.48) !important;
+}
+
+/* 雙邊桌墊半場：改為上下緊湊堆疊，讓 4 格前線／能源線寬敞好按 */
+body.mobile-portrait-battle .playmat {
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    justify-content: space-between !important;
+    gap: 3px !important;
+    padding: 0 !important;
+}
+
+body.mobile-portrait-battle #opp-board {
+    flex: 0.94 1 0 !important;
+}
+body.mobile-portrait-battle #my-board {
+    flex: 1.08 1 0 !important;
+}
+
+/* 將對戰桌原本左右兩側的「生命／移除／卡組／公開／場外」收成桌墊邊緣的精簡印刷格條 */
+body.mobile-portrait-battle .playmat .side-zone {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 5px !important;
+    width: 100% !important;
+    flex: 0 0 auto !important;
+    margin: 0 !important;
+}
+
+body.mobile-portrait-battle #opp-board .left-side { order: 1; }
+body.mobile-portrait-battle #opp-board .right-side { order: 1; display: none !important; }
+body.mobile-portrait-battle #opp-board .center-zone { order: 2; }
+
+body.mobile-portrait-battle #my-board .center-zone { order: 1; }
+body.mobile-portrait-battle #my-board .left-side { order: 2; }
+body.mobile-portrait-battle #my-board .right-side { order: 3; }
+
+/* 讓我方底緣的側邊區精簡成一排橫向印刷格（生命/移除/卡組/公開/場外都能直接點擊檢索） */
+body.mobile-portrait-battle #my-board {
+    display: grid !important;
+    grid-template-columns: 2fr 3fr !important;
+    grid-template-rows: 1fr auto !important;
+    gap: 4px 5px !important;
+}
+body.mobile-portrait-battle #my-board .center-zone {
+    grid-column: 1 / -1 !important;
+    grid-row: 1 !important;
+}
+body.mobile-portrait-battle #my-board .left-side {
+    grid-column: 1 !important;
+    grid-row: 2 !important;
+    justify-content: flex-start !important;
+}
+body.mobile-portrait-battle #my-board .right-side {
+    grid-column: 2 !important;
+    grid-row: 2 !important;
+    justify-content: flex-end !important;
+}
+
+body.mobile-portrait-battle #opp-board {
+    display: grid !important;
+    grid-template-columns: 3fr 2fr !important;
+    grid-template-rows: auto 1fr !important;
+    gap: 4px 5px !important;
+}
+body.mobile-portrait-battle #opp-board .left-side {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    justify-content: flex-start !important;
+}
+body.mobile-portrait-battle #opp-board .right-side {
+    display: flex !important;
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+    justify-content: flex-end !important;
+}
+body.mobile-portrait-battle #opp-board .center-zone {
+    grid-column: 1 / -1 !important;
+    grid-row: 2 !important;
+}
+
+body.mobile-portrait-battle .side-zone .slot-group {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    gap: 1px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+}
+body.mobile-portrait-battle .side-zone .line-label {
+    font-size: 9px !important;
+    letter-spacing: 0.04em !important;
+    margin: 0 !important;
+    line-height: 1.1 !important;
+}
+body.mobile-portrait-battle .side-zone .slot {
+    width: 100% !important;
+    height: 28px !important;
+    min-height: 28px !important;
+    max-width: 68px !important;
+    border-radius: 6px !important;
+    border: 1px solid var(--felt-line, rgba(239, 233, 221, 0.42)) !important;
+    background: rgba(0, 0, 0, 0.22) !important;
+    overflow: hidden !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+body.mobile-portrait-battle .side-zone .slot .card {
+    display: none !important;
+}
+body.mobile-portrait-battle .side-zone .slot::before {
+    content: attr(data-count);
+    font-size: 13px;
+    font-weight: 900;
+    color: var(--paper, #efe9dd);
+    line-height: 1;
+}
+
+/* 中央 4 格前線與能源線：寬大、清晰、完全是真實桌墊 4 格比例 */
+body.mobile-portrait-battle .center-zone {
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    gap: 3px !important;
+}
+
+body.mobile-portrait-battle .center-zone > .line-label {
+    font-size: 9px !important;
+    line-height: 1 !important;
+    margin: 0 !important;
+    opacity: 0.72 !important;
+}
+
+/* AP 列資訊已在頂部戰況列清楚顯示，直向隱藏 3 格 AP 佔位把高度全留給前線與能源線 */
+body.mobile-portrait-battle .center-zone .ap-row,
+body.mobile-portrait-battle #opp-board .center-zone > .line-label:first-of-type,
+body.mobile-portrait-battle #my-board .center-zone > .line-label:last-of-type {
+    display: none !important;
+}
+
+body.mobile-portrait-battle .card-row {
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 5px !important;
+    align-items: stretch !important;
+    justify-items: stretch !important;
+}
+
+body.mobile-portrait-battle .card-row .slot {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-height: 112px !important;
+    margin: 0 !important;
+    position: relative !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+body.mobile-portrait-battle .card-row .slot .card {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    position: absolute !important;
+    inset: 0 !important;
+    margin: 0 !important;
+}
+
+body.mobile-portrait-battle .card-row .slot .card.rest {
+    transform: scale(0.92) rotate(7deg) !important;
+    filter: brightness(0.76) !important;
+}
+
+/* 盤面上的 BP 追蹤器與引擎按鈕在直向清晰顯示（引擎按鈕已同步鏡像到底部操作列，卡面上縮小不遮卡圖） */
+body.mobile-portrait-battle .bp-tracker {
+    font-size: 11px !important;
+    padding: 1px 5px !important;
+    bottom: 2px !important;
+    right: 2px !important;
+    border-radius: 4px !important;
+    background: rgba(20, 18, 16, 0.92) !important;
+    color: var(--paper, #efe9dd) !important;
+    border: 1px solid var(--paper-dim, #a79f92) !important;
+}
+body.mobile-portrait-battle .bp-badge {
+    font-size: 9px !important;
+    padding: 1px 4px !important;
+    bottom: 2px !important;
+    left: 2px !important;
+}
+body.mobile-portrait-battle .eng-card-btn {
+    font-size: 10px !important;
+    padding: 3px 4px !important;
+    top: 3px !important;
+    border-radius: 5px !important;
+    border: 1px solid var(--paper, #efe9dd) !important;
+    background: rgba(28, 26, 24, 0.92) !important;
+    color: var(--paper, #efe9dd) !important;
+}
+
+/* 3. 手機桌墊操作列 (#mobile-battle-bar) — 暖炭灰 + 牌面白按鈕，觸控熱區 >= 42px */
+body.mobile-portrait-battle #mobile-battle-bar {
+    display: flex !important;
+    flex-direction: column !important;
+    position: relative !important;
+    flex-shrink: 0 !important;
+    width: 100% !important;
+    background: var(--ink-2, #26231f) !important;
+    border-top: 1px solid var(--rule, #47413a) !important;
+    border-bottom: 1px solid var(--rule, #47413a) !important;
+    padding: 6px 8px !important;
+    gap: 6px !important;
+    z-index: 50 !important;
+}
+
+.mbb-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.mbb-phases {
+    display: flex;
+    gap: 3px;
+    background: var(--ink, #1c1a18);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--rule, #47413a);
+}
+
+.mbb-phase-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--paper-dim, #a79f92);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 8px 7px;
+    min-height: 36px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.mbb-phase-btn.active {
+    background: var(--paper, #efe9dd);
+    color: var(--ink, #1c1a18);
+    font-weight: 900;
+}
+
+.mbb-primary-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    justify-content: flex-end;
+}
+
+.mbb-btn {
+    appearance: none;
+    border: 1px solid var(--rule, #47413a);
+    background: var(--ink-3, #322e29);
+    color: var(--paper, #efe9dd);
+    border-radius: 8px;
+    min-height: 40px;
+    padding: 6px 11px;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.mbb-btn:active {
+    transform: scale(0.95);
+    filter: brightness(1.08);
+}
+
+.mbb-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.mbb-btn-paper {
+    background: var(--paper, #efe9dd) !important;
+    color: var(--ink, #1c1a18) !important;
+    border-color: var(--paper, #efe9dd) !important;
+    font-weight: 900 !important;
+}
+
+.mbb-btn-accent {
+    background: var(--c-yellow, #efb92c) !important;
+    color: var(--ink, #1c1a18) !important;
+    border-color: var(--c-yellow, #efb92c) !important;
+    font-weight: 900 !important;
+}
+
+.mbb-btn-danger {
+    background: var(--c-red, #e5483e) !important;
+    color: #fff !important;
+    border-color: var(--c-red, #e5483e) !important;
+}
+
+.mbb-btn-icon {
+    min-width: 38px;
+    padding: 6px 8px;
+    font-size: 15px;
+}
+
+.mbb-btn-mini {
+    min-height: 30px;
+    padding: 3px 10px;
+    font-size: 12px;
+}
+
+.mbb-card-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mbb-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mbb-card-title {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.mbb-ct-name {
+    font-family: var(--font-display, serif);
+    font-size: 14px;
+    font-weight: 900;
+    color: var(--paper, #efe9dd);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mbb-ct-meta {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--paper-dim, #a79f92);
+    white-space: nowrap;
+}
+
+.mbb-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.mbb-card-actions .mbb-btn {
+    flex: 1 1 auto;
+    min-height: 42px;
+}
+
+.mbb-more-drawer {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--rule, #47413a);
+}
+
+/* 4. 底部手牌區（原生寬鬆橫滑，完全不縮小、不截斷） */
+body.mobile-portrait-battle .hud-bottom {
+    position: relative !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    flex-shrink: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 6px 6px 8px !important;
+    background: var(--ink, #1c1a18) !important;
+    pointer-events: auto !important;
+    z-index: 40 !important;
+}
+
+body.mobile-portrait-battle #my-hand-zone {
+    position: relative !important;
+    left: auto !important;
+    bottom: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    pointer-events: auto !important;
+}
+
+body.mobile-portrait-battle #my-hand-zone > .line-label {
+    display: none !important;
+}
+
+body.mobile-portrait-battle #my-hand-area {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: flex-end !important;
+    justify-content: flex-start !important;
+    gap: 7px !important;
+    padding: 10px 6px 2px !important;
+    overflow-x: auto !important;
+    overflow-y: visible !important;
+    -webkit-overflow-scrolling: touch !important;
+    scrollbar-width: none !important;
+    min-height: 102px !important;
+    max-height: 112px !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+}
+body.mobile-portrait-battle #my-hand-area::-webkit-scrollbar {
+    display: none;
+}
+
+body.mobile-portrait-battle #my-hand-area .card {
+    position: relative !important;
+    flex: 0 0 66px !important;
+    width: 66px !important;
+    height: 92px !important;
+    margin: 0 !important;
+    transform: none !important;
+}
+
+body.mobile-portrait-battle #my-hand-area .card.active-touch {
+    transform: translateY(-10px) scale(1.05) !important;
+    outline: 2px solid var(--paper, #efe9dd) !important;
+    border-radius: 6px !important;
+    z-index: 20 !important;
+}
+
+/* 5. 直向彈窗（調度 / 規則引擎選擇 / 檢索 / BP 選單 / 中文放大鏡）原生 1:1 置中＋暖炭灰紙感 */
+body.mobile-portrait-battle #ua-prompt-modal,
+body.mobile-portrait-battle #mulligan-modal {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: min(94vw, 460px) !important;
+    max-width: 94vw !important;
+    max-height: 84dvh !important;
+    padding: 16px !important;
+    background: var(--ink-2, #26231f) !important;
+    border: 1px solid var(--paper-dim, #a79f92) !important;
+    border-radius: 14px !important;
+    box-sizing: border-box !important;
+    overflow-y: auto !important;
+}
+body.mobile-portrait-battle #ua-prompt-title {
+    font-size: 16px !important;
+    line-height: 1.4 !important;
+}
+body.mobile-portrait-battle #ua-prompt-modal button,
+body.mobile-portrait-battle #mulligan-modal button {
+    min-height: 44px !important;
+    font-size: 14px !important;
+    padding: 8px 14px !important;
+}
+
+body.mobile-portrait-battle #bp-menu,
+body.mobile-portrait-battle #drop-menu {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: min(88vw, 300px) !important;
+    background: var(--ink-2, #26231f) !important;
+    border: 1px solid var(--paper-dim, #a79f92) !important;
+    border-radius: 14px !important;
+    padding: 14px !important;
+    z-index: 100500 !important;
+}
+
+body.mobile-portrait-battle #search-modal .modal-header {
+    width: 94vw !important;
+    font-size: 15px !important;
+}
+body.mobile-portrait-battle #search-modal .modal-content {
+    width: 94vw !important;
+    max-height: 62dvh !important;
+    gap: 8px !important;
+    padding: 12px !important;
+}
+body.mobile-portrait-battle #search-modal .card {
+    width: 78px !important;
+    height: 109px !important;
+}
+
+body.mobile-portrait-battle #card-magnifier {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    bottom: auto !important;
+    transform: translate(-50%, -50%) !important;
+    flex-direction: column !important;
+    width: min(92vw, 420px) !important;
+    max-height: 84dvh !important;
+    padding: 12px !important;
+    pointer-events: auto !important;
+}
+body.mobile-portrait-battle #card-magnifier .mag-art-wrap {
+    flex: 0 0 auto !important;
+    width: 150px !important;
+}
+body.mobile-portrait-battle #magnifier-close {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+}
+body.mobile-portrait-battle #sys-msg {
+    font-size: 14px !important;
+    padding: 9px 16px !important;
+    max-width: 90vw !important;
 }

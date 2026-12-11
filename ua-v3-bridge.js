@@ -2770,6 +2770,74 @@
     return true;
   }
 
+  // 當舊規則引擎 (ua-rule-engine.js) 解析出 0 個可執行動作時，對 PARTIAL_AUTO (_s === 2) 卡片啟用已通過 Gate 1+2 驗證的 v3 IR 救援
+  function tryTriggerV3Fallback(engine, cardEl, timing, onComplete) {
+    const def = engine.getCardDef(cardEl);
+    if (!def) return false;
+    const ir = getV3IR(engine, def);
+    const prop = TIMING_MAP[timing];
+    if (!ir || ir._s !== 2 || !prop || !Array.isArray(ir[prop]) || ir[prop].length === 0) return false;
+    if (isCardSilenced(engine, cardEl)) return false;
+
+    const rt = engine.getRuntime(cardEl);
+    const isFront = !!(cardEl.closest && cardEl.closest('#my-front-line'));
+    const isEnergy = !!(cardEl.closest && cardEl.closest('#my-energy-line'));
+    if (rt) rt.usedV3Abilities = rt.usedV3Abilities || new Set();
+
+    const matched = [];
+    ir[prop].forEach((ab, idx) => {
+      if (ab.requireRaided && !rt?.isRaided) return;
+      if (ab.requireFrontLine && !isFront) return;
+      if (ab.requireEnergyLine && !isEnergy) return;
+      const key = `${timing}:FB:${idx}`;
+      if (ab.oncePerTurn && rt?.usedV3Abilities?.has(key)) return;
+      if (ab.oncePerTurnNamed && engine.usedNamedAbilityThisTurn?.has(ab.oncePerTurnNamed)) return;
+      if (ab.when && !evalCondition(engine, ab.when, cardEl, { vars: {} })) return;
+      matched.push({ ab, key });
+    });
+    if (matched.length === 0) return false;
+
+    const runIdx = (i) => {
+      if (i >= matched.length) {
+        if (onComplete) onComplete();
+        return;
+      }
+      const { ab, key } = matched[i];
+      if (ab.oncePerTurn && rt?.usedV3Abilities) rt.usedV3Abilities.add(key);
+      if (ab.oncePerTurnNamed && engine.usedNamedAbilityThisTurn) engine.usedNamedAbilityThisTurn.add(ab.oncePerTurnNamed);
+      runV3Steps(engine, cardEl, ab.steps, { vars: {} }, () => runIdx(i + 1));
+    };
+    runIdx(0);
+    return true;
+  }
+
+  function getV3MainAbilitiesFallback(engine, cardEl) {
+    if (isCardSilenced(engine, cardEl)) return null;
+    const def = engine.getCardDef(cardEl);
+    const ir = getV3IR(engine, def);
+    if (!ir || ir._s !== 2 || !Array.isArray(ir.activateMain) || ir.activateMain.length === 0) return null;
+    const rt = engine.getRuntime(cardEl);
+    const isFront = !!(cardEl.closest && cardEl.closest('#my-front-line'));
+    const isEnergy = !!(cardEl.closest && cardEl.closest('#my-energy-line'));
+    rt.usedV3Abilities = rt.usedV3Abilities || new Set();
+
+    const list = [];
+    ir.activateMain.forEach((ab, idx) => {
+      if (ab.requireRaided && !rt.isRaided) return;
+      if (ab.requireFrontLine && !isFront) return;
+      if (ab.requireEnergyLine && !isEnergy) return;
+      const key = `ACTIVATE_MAIN:FB:${idx}`;
+      if (ab.oncePerTurn && rt.usedV3Abilities.has(key)) return;
+      if (ab.oncePerTurnNamed && engine.usedNamedAbilityThisTurn?.has(ab.oncePerTurnNamed)) return;
+      if (ab.when && !evalCondition(engine, ab.when, cardEl, {})) return;
+      for (const cost of ab.costs || []) {
+        if (!canPayV3Cost(engine, cardEl, cost)) return;
+      }
+      list.push({ ab, key, idx });
+    });
+    return list;
+  }
+
   function getV3MainAbilities(engine, cardEl) {
     if (isCardSilenced(engine, cardEl)) return null;
     const def = engine.getCardDef(cardEl);
@@ -2838,7 +2906,9 @@
     cardEntersActive,
     runV3Steps,
     tryTriggerV3,
+    tryTriggerV3Fallback,
     getV3MainAbilities,
+    getV3MainAbilitiesFallback,
     activateV3MainAbility
   };
 });

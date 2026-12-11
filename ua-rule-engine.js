@@ -4224,6 +4224,31 @@ injectEngineUI() {
                         return true;
                     });
 
+                    if (mainAbilities.length === 0 && window.UAV3Bridge && typeof window.UAV3Bridge.getV3MainAbilitiesFallback === 'function') {
+                        const fbMains = window.UAV3Bridge.getV3MainAbilitiesFallback(this, topCard);
+                        if (Array.isArray(fbMains) && fbMains.length > 0) {
+                            fbMains.forEach((item) => {
+                                const btn = document.createElement('button');
+                                btn.className = 'eng-card-btn';
+                                btn.innerText = '起動メイン';
+                                btn.style.cssText = `
+                                    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+                                    width: 92%; background: linear-gradient(135deg, #f39c12, #d35400); color: #fff;
+                                    border: 2px solid #fff; border-radius: 8px; padding: 8px 6px;
+                                    font-size: 14px; font-weight: 900; cursor: pointer; z-index: 1200;
+                                    box-shadow: 0 4px 12px rgba(0,0,0,0.9); white-space: nowrap;
+                                `;
+                                btn.onclick = (e) => {
+                                    e.stopPropagation();
+                                    this.notifyActivatedMain();
+                                    window.UAV3Bridge.activateV3MainAbility(this, topCard, item);
+                                };
+                                slot.appendChild(btn);
+                            });
+                            return;
+                        }
+                    }
+
                     mainAbilities.forEach((ab) => {
                         if (ab.oncePerTurn && rt.usedOncePerTurn) return;
                         if (ab.costs.some(c => c.type === 'REST_SELF') && topCard.classList.contains('rest')) return;
@@ -4541,6 +4566,52 @@ injectEngineUI() {
                 const ab = matched[idx];
                 if (ab.oncePerTurn) rt.usedOncePerTurn = true;
                 const orderedActions = this.compileSequentialClauses(ab.rawText || def.effectText);
+                if (orderedActions.length === 0) {
+                    if (window.UAV3Bridge && typeof window.UAV3Bridge.tryTriggerV3Fallback === 'function'
+                        && window.UAV3Bridge.tryTriggerV3Fallback(this, cardEl, timing, () => runNextAbility(idx + 1))) {
+                        return;
+                    }
+                    const rawSnippet = (ab.rawText || def.effectText || '').trim();
+                    const isRealManualAbility = rawSnippet && rawSnippet !== '-' && !/^\[レイド\]/.test(rawSnippet) && !/^(\[[^\]]+\]\s*)+$/.test(rawSnippet.replace(/（[^）]*）/g, '').trim());
+                    const isInteractiveHuman = typeof document !== 'undefined' && !!document.getElementById('ua-prompt-modal') && !(window.uaAI && window.uaAI.isThinking);
+                    if (isRealManualAbility && isInteractiveHuman && typeof this.promptModal === 'function') {
+                        const U = window.UAUtils || {};
+                        const dispName = U.getDisplayName ? U.getDisplayName(def) : def.name;
+                        const dispEff = (U.getDisplayEffectText ? U.getDisplayEffectText(def) : rawSnippet) || rawSnippet;
+                        this.promptModal({
+                            title: `【${dispName}】輔助結算提示`,
+                            desc: `此條能力尚未完全自動化，請依卡片效果使用下方快捷鍵或手動調整後點擊完成：\n\n${dispEff}`,
+                            customButtons: [
+                                {
+                                    label: '我方抽 1 張',
+                                    color: '#322e29',
+                                    onClick: () => {
+                                        if (typeof executeGlobalTouch === 'function') executeGlobalTouch('d');
+                                        if (typeof showSysMsg === 'function') showSysMsg('已抽取 1 張卡片（請於結算完後點「結算完成」）');
+                                    },
+                                    keepOpen: true
+                                },
+                                {
+                                    label: '回復 1 AP',
+                                    color: '#322e29',
+                                    onClick: () => {
+                                        this.activateApCards(1);
+                                        this.updateEnergyHUD();
+                                        if (typeof broadcastMyState === 'function') broadcastMyState();
+                                        if (typeof showSysMsg === 'function') showSysMsg('已回復 1 點 AP');
+                                    },
+                                    keepOpen: true
+                                },
+                                {
+                                    label: '結算完成',
+                                    className: 'start-btn',
+                                    onClick: () => runNextAbility(idx + 1)
+                                }
+                            ]
+                        });
+                        return;
+                    }
+                }
                 this.executeAbilityActions(
                     cardEl,
                     orderedActions,
@@ -7977,13 +8048,14 @@ injectEngineUI() {
 
             customButtons.forEach(b => {
                 const btn = document.createElement('button');
-                btn.className = 'ctrl-btn';
-                btn.style.background = b.color || '#6c93c7';
+                btn.className = b.className || 'ctrl-btn';
+                if (!b.className && b.color) btn.style.background = b.color;
+                if (b.textColor) btn.style.color = b.textColor;
                 btn.style.padding = '10px 18px';
                 btn.style.fontSize = '14px';
                 btn.innerText = b.label;
                 btn.onclick = () => {
-                    modal.style.display = 'none';
+                    if (!b.keepOpen) modal.style.display = 'none';
                     b.onClick();
                 };
                 actionsBox.appendChild(btn);

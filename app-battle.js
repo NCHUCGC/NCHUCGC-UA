@@ -56,12 +56,13 @@ window.appScale = 1;
 
             const inBattle = syncBattleBodyClass();
             const isNarrow = windowW <= 960 || (windowW < windowH && windowW <= 1024);
-            const isMobileLandscapeBattle = inBattle && (windowW <= 1180 || windowH <= 560 || window.matchMedia('(pointer: coarse)').matches);
+            const isMobilePortraitBattle = inBattle && windowW < windowH && windowW <= 900;
+            const isMobileLandscapeBattle = inBattle && !isMobilePortraitBattle && (windowW <= 1180 || windowH <= 560 || window.matchMedia('(pointer: coarse)').matches);
 
             if (!inBattle && isNarrow) {
                 // 手機非對戰頁：原生 100vw×100dvh 流式排版，不做 1600×900 縮小
                 document.body.classList.add('mobile-flow');
-                document.body.classList.remove('mobile-battle');
+                document.body.classList.remove('mobile-battle', 'mobile-portrait-battle');
                 window.appScale = 1;
                 canvas.style.width = '';
                 canvas.style.height = '';
@@ -71,7 +72,21 @@ window.appScale = 1;
                 return;
             }
 
-            document.body.classList.remove('mobile-flow');
+            if (isMobilePortraitBattle) {
+                // 手機直向實體桌墊模式：原生 1:1 觸控尺寸，完全不做 1600×900 縮小，保留深綠實體桌墊
+                document.body.classList.add('mobile-portrait-battle');
+                document.body.classList.remove('mobile-flow', 'mobile-battle');
+                window.appScale = 1;
+                canvas.style.width = '';
+                canvas.style.height = '';
+                canvas.style.marginLeft = '';
+                canvas.style.marginTop = '';
+                canvas.style.transform = 'none';
+                if (typeof window.uaMobileTap?.syncBar === 'function') window.uaMobileTap.syncBar();
+                return;
+            }
+
+            document.body.classList.remove('mobile-flow', 'mobile-portrait-battle');
             document.body.classList.toggle('mobile-battle', isMobileLandscapeBattle);
 
             const targetH = 900;
@@ -2083,22 +2098,27 @@ function createCardDOM(cardData, networkId, isMine) {
                         let canRest = !noRestZones.some(z => originalParent.id.includes(z));
                         
                         if (isTouch) {
-                            let currentTime = new Date().getTime();
-                            let tapLength = currentTime - (cardElement.lastTapTime || 0);
-                            cardElement.lastTapTime = currentTime;
-
-                            if (tapLength < 300 && tapLength > 0) {
-                                clearTimeout(cardElement.singleTapTimeout);
-                                cardElement.classList.toggle('is-flipped');
-                                broadcastMyState();
-                                if(typeof playSound === 'function') playSound('turn'); 
+                            const isMobileBattleUI = document.body.classList.contains('mobile-portrait-battle') || document.body.classList.contains('mobile-battle');
+                            if (isMobileBattleUI && window.uaMobileTap && typeof window.uaMobileTap.onCardTapped === 'function') {
+                                window.uaMobileTap.onCardTapped(cardElement, originalParent);
                             } else {
-                                cardElement.singleTapTimeout = setTimeout(() => {
-                                    if (!cardElement.classList.contains('in-life') && canRest) {
-                                        cardElement.classList.toggle("rest");
-                                        broadcastMyState();
-                                    }
-                                }, 250);
+                                let currentTime = new Date().getTime();
+                                let tapLength = currentTime - (cardElement.lastTapTime || 0);
+                                cardElement.lastTapTime = currentTime;
+
+                                if (tapLength < 300 && tapLength > 0) {
+                                    clearTimeout(cardElement.singleTapTimeout);
+                                    cardElement.classList.toggle('is-flipped');
+                                    broadcastMyState();
+                                    if(typeof playSound === 'function') playSound('turn'); 
+                                } else {
+                                    cardElement.singleTapTimeout = setTimeout(() => {
+                                        if (!cardElement.classList.contains('in-life') && canRest) {
+                                            cardElement.classList.toggle("rest");
+                                            broadcastMyState();
+                                        }
+                                    }, 250);
+                                }
                             }
                         } else {
                             if (!cardElement.classList.contains('in-life') && canRest) {
@@ -2469,6 +2489,9 @@ function createCardDOM(cardData, networkId, isMine) {
                     nextBtn.textContent = '下一階段 →';
                     nextBtn.disabled = false;
                 }
+            }
+            if (window.uaMobileTap && typeof window.uaMobileTap.syncBar === 'function') {
+                window.uaMobileTap.syncBar(info);
             }
         };
 
@@ -3059,4 +3082,355 @@ function createCardDOM(cardData, networkId, isMine) {
             };
             if (typeof requestIdleCallback === 'function') requestIdleCallback(boot, { timeout: 1200 });
             else setTimeout(boot, 80);
+        })();
+
+// ===== 手機實體桌墊「兩段點擊（點卡→亮格→點格）」控制器 =====
+        (function initMobilePlaymatTapController() {
+            let selectedCard = null;
+            let selectedOrigin = null;
+            let lastTacticalInfo = null;
+
+            function isMobileMode() {
+                return document.body.classList.contains('mobile-portrait-battle') || document.body.classList.contains('mobile-battle');
+            }
+
+            function clearSlotHighlights() {
+                document.querySelectorAll('.slot.ua-tap-slot-ready, .slot.ua-tap-slot-raid, .slot.ua-tap-slot-move').forEach(s => {
+                    s.classList.remove('ua-tap-slot-ready', 'ua-tap-slot-raid', 'ua-tap-slot-move');
+                    s.removeAttribute('data-tap-badge');
+                });
+            }
+
+            function clearSelection() {
+                selectedCard = null;
+                selectedOrigin = null;
+                clearSlotHighlights();
+                document.querySelectorAll('.card.active-touch').forEach(c => c.classList.remove('active-touch'));
+                const defRow = document.getElementById('mbb-default');
+                const cardRow = document.getElementById('mbb-card');
+                if (cardRow) cardRow.classList.add('hidden');
+                if (defRow) defRow.classList.remove('hidden');
+            }
+
+            function toggleMore(force) {
+                const drawer = document.getElementById('mbb-more-drawer');
+                if (!drawer) return;
+                const next = typeof force === 'boolean' ? force : drawer.classList.contains('hidden');
+                drawer.classList.toggle('hidden', !next);
+            }
+
+            function highlightSlotsForCard(cardEl, originEl) {
+                clearSlotHighlights();
+                if (!cardEl || !originEl) return { normalEn: null, normalFl: null, raidSlot: null, moveFl: null, moveEn: null };
+                const eng = window.uaEngine;
+                const autoOn = !!(eng && eng.enabled);
+                const def = eng ? eng.getCardDef(cardEl) : null;
+                const phase = eng ? eng.currentPhase : null;
+                const myTurnOk = !autoOn || eng.isFirstPlayer === null || eng.isMyTurn;
+
+                const out = { normalEn: null, normalFl: null, raidSlot: null, moveFl: null, moveEn: null };
+
+                // 1. 手牌：主要階段（或自由模式）標記合法登場格與突襲格
+                if (originEl.id === 'my-hand-area' && myTurnOk && (!autoOn || phase === '主要')) {
+                    if (def && def.type === 'EVENT') return out;
+                    const enSlots = Array.from(document.querySelectorAll('#my-energy-line .slot'));
+                    const flSlots = Array.from(document.querySelectorAll('#my-front-line .slot'));
+                    const enFull = enSlots.every(s => s.querySelectorAll('.card').length > 0);
+                    const flFull = flSlots.every(s => s.querySelectorAll('.card').length > 0);
+                    const isField = def && def.type === 'FIELD';
+
+                    enSlots.forEach(s => {
+                        const empty = s.querySelectorAll('.card').length === 0;
+                        if (autoOn && def?.compiledRules?.raidCondition && eng.canRaidOntoSlot(def, s)) {
+                            s.classList.add('ua-tap-slot-raid');
+                            s.setAttribute('data-tap-badge', 'RAID');
+                            if (!out.raidSlot) out.raidSlot = s;
+                        } else if (empty || enFull) {
+                            s.classList.add('ua-tap-slot-ready');
+                            s.setAttribute('data-tap-badge', empty ? '登場' : '覆蓋');
+                            if (!out.normalEn) out.normalEn = s;
+                        }
+                    });
+                    if (!isField) {
+                        flSlots.forEach(s => {
+                            const empty = s.querySelectorAll('.card').length === 0;
+                            if (autoOn && def?.compiledRules?.raidCondition && eng.canRaidOntoSlot(def, s)) {
+                                s.classList.add('ua-tap-slot-raid');
+                                s.setAttribute('data-tap-badge', 'RAID');
+                                if (!out.raidSlot) out.raidSlot = s;
+                            } else if (empty || flFull) {
+                                s.classList.add('ua-tap-slot-ready');
+                                s.setAttribute('data-tap-badge', empty ? '登場' : '覆蓋');
+                                if (!out.normalFl) out.normalFl = s;
+                            }
+                        });
+                    }
+                }
+
+                // 2. 場上卡片：移動階段（或自由模式）標記可移動目標格
+                const inMyEn = originEl.closest && originEl.closest('#my-energy-line');
+                const inMyFl = originEl.closest && originEl.closest('#my-front-line');
+                if ((inMyEn || inMyFl) && myTurnOk && (!autoOn || phase === '移動')) {
+                    if (inMyEn) {
+                        document.querySelectorAll('#my-front-line .slot').forEach(s => {
+                            if (s.querySelectorAll('.card').length === 0) {
+                                s.classList.add('ua-tap-slot-move');
+                                s.setAttribute('data-tap-badge', '前進');
+                                if (!out.moveFl) out.moveFl = s;
+                            }
+                        });
+                    } else if (inMyFl) {
+                        const canStep = !autoOn || (typeof eng.cardHasKeyword === 'function' && eng.cardHasKeyword(cardEl, 'ステップ')) || !!(def?.compiledRules?.staticKeywords?.step);
+                        if (canStep) {
+                            document.querySelectorAll('#my-energy-line .slot').forEach(s => {
+                                if (s.querySelectorAll('.card').length === 0 || !autoOn) {
+                                    s.classList.add('ua-tap-slot-move');
+                                    s.setAttribute('data-tap-badge', '退回');
+                                    if (!out.moveEn) out.moveEn = s;
+                                }
+                            });
+                        }
+                    }
+                }
+
+                return out;
+            }
+
+            function renderCardActionBar(cardEl, originEl) {
+                const defRow = document.getElementById('mbb-default');
+                const cardRow = document.getElementById('mbb-card');
+                const titleEl = document.getElementById('mbb-card-title');
+                const actEl = document.getElementById('mbb-card-actions');
+                if (!cardRow || !titleEl || !actEl) return;
+
+                toggleMore(false);
+                const eng = window.uaEngine;
+                const U = window.UAUtils || {};
+                const def = eng ? eng.getCardDef(cardEl) : (U.getCardById ? U.getCardById(cardEl.dataset.cardId) : null);
+                const dispName = def ? (U.getDisplayName ? U.getDisplayName(def) : def.name) : (cardEl.dataset.cardId || '卡片');
+                const isOpp = !!(originEl && originEl.id && originEl.id.includes('opp-'));
+                const isHand = !!(originEl && originEl.id === 'my-hand-area');
+                const isMyField = !!(originEl && originEl.closest && originEl.closest('#my-front-line, #my-energy-line'));
+
+                let metaTxt = '';
+                if (isMyField || (isOpp && originEl.closest && originEl.closest('#opp-front-line, #opp-energy-line'))) {
+                    const tr = originEl.querySelector('.bp-tracker');
+                    if (tr && tr.dataset.bp) metaTxt = `BP ${tr.dataset.bp}`;
+                } else if (def) {
+                    metaTxt = `需${def.requiredEnergy?.count ?? 0} · ${def.apCost ?? 1}AP${def.bp ? ` · BP ${def.bp}` : ''}`;
+                }
+                titleEl.innerHTML = `<span class="mbb-ct-name">${dispName}</span>${metaTxt ? `<span class="mbb-ct-meta">${metaTxt}</span>` : ''}`;
+
+                actEl.innerHTML = '';
+                const addBtn = (label, cls, fn) => {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'mbb-btn ' + (cls || '');
+                    b.textContent = label;
+                    b.onclick = (e) => { e.stopPropagation(); fn(); };
+                    actEl.appendChild(b);
+                };
+
+                const hl = isOpp ? {} : highlightSlotsForCard(cardEl, originEl);
+
+                if (isHand) {
+                    if (def && def.type === 'EVENT') {
+                        addBtn('發動事件', 'mbb-btn-paper', () => {
+                            const outArea = document.getElementById('my-outside-area');
+                            if (outArea && typeof window.finalizeDrop === 'function') {
+                                window.finalizeDrop([cardEl], outArea, 'default', originEl, 0);
+                            }
+                            clearSelection();
+                        });
+                    } else {
+                        if (hl.raidSlot) {
+                            addBtn('突襲 RAID', 'mbb-btn-accent', () => {
+                                window.finalizeDrop([cardEl], hl.raidSlot, 'default', originEl, 0);
+                                clearSelection();
+                            });
+                        }
+                        if (hl.normalEn) {
+                            addBtn('登場能源', 'mbb-btn-paper', () => {
+                                window.finalizeDrop([cardEl], hl.normalEn, 'default', originEl, 0);
+                                clearSelection();
+                            });
+                        }
+                        if (hl.normalFl) {
+                            addBtn('登場前線', 'mbb-btn-paper', () => {
+                                window.finalizeDrop([cardEl], hl.normalFl, 'default', originEl, 0);
+                                clearSelection();
+                            });
+                        }
+                    }
+                    addBtn('查看詳情', '', () => {
+                        if (typeof populateCardMagnifier === 'function') populateCardMagnifier(cardEl, null);
+                    });
+                } else if (isMyField) {
+                    // 將該卡槽上引擎產生的按鈕（起動メイン / 攻擊）鏡像成大顆好按的底部按鈕
+                    const slotBtns = Array.from(originEl.querySelectorAll('.eng-card-btn'));
+                    slotBtns.forEach(sb => {
+                        const txt = (sb.innerText || sb.textContent || '發動').trim();
+                        const isAtk = txt.includes('攻擊') || txt.includes('狙擊');
+                        addBtn(txt, isAtk ? 'mbb-btn-danger' : 'mbb-btn-accent', () => {
+                            clearSelection();
+                            sb.click();
+                        });
+                    });
+
+                    if (hl.moveFl) {
+                        addBtn('移至前線', 'mbb-btn-paper', () => {
+                            const cards = Array.from(originEl.querySelectorAll('.card'));
+                            window.finalizeDrop(cards, hl.moveFl, 'default', originEl, 0);
+                            clearSelection();
+                        });
+                    }
+                    if (hl.moveEn) {
+                        addBtn('退回能源', 'mbb-btn-paper', () => {
+                            const cards = Array.from(originEl.querySelectorAll('.card'));
+                            window.finalizeDrop(cards, hl.moveEn, 'default', originEl, 0);
+                            clearSelection();
+                        });
+                    }
+
+                    addBtn('查看詳情', '', () => {
+                        if (typeof populateCardMagnifier === 'function') populateCardMagnifier(cardEl, null);
+                    });
+
+                    if (!eng || !eng.enabled) {
+                        addBtn(cardEl.classList.contains('rest') ? '置為直立' : '橫置休息', '', () => {
+                            cardEl.classList.toggle('rest');
+                            if (typeof broadcastMyState === 'function') broadcastMyState();
+                            renderCardActionBar(cardEl, originEl);
+                        });
+                    }
+
+                    addBtn('調整 BP', '', () => {
+                        window.currentBpSlot = originEl;
+                        const bpMenu = document.getElementById('bp-menu');
+                        if (bpMenu) bpMenu.style.display = 'flex';
+                    });
+
+                    if (originEl.querySelectorAll('.card').length > 1) {
+                        addBtn('檢視疊牌', '', () => {
+                            originEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                            clearSelection();
+                        });
+                    }
+                } else {
+                    addBtn('查看中文詳情', 'mbb-btn-paper', () => {
+                        if (typeof populateCardMagnifier === 'function') populateCardMagnifier(cardEl, null);
+                    });
+                }
+
+                if (defRow) defRow.classList.add('hidden');
+                cardRow.classList.remove('hidden');
+            }
+
+            function onCardTapped(cardEl, originEl) {
+                // 如果目前已選中一張我方牌，且點擊的這張卡位在「發光合法格」（例如 RAID 目標格），直接執行放置！
+                const slot = cardEl.closest ? cardEl.closest('.slot') : null;
+                if (selectedCard && selectedCard !== cardEl && slot && (slot.classList.contains('ua-tap-slot-ready') || slot.classList.contains('ua-tap-slot-raid') || slot.classList.contains('ua-tap-slot-move'))) {
+                    executeDropToHighlightedSlot(slot);
+                    return;
+                }
+                if (selectedCard === cardEl) {
+                    clearSelection();
+                    return;
+                }
+                selectedCard = cardEl;
+                selectedOrigin = originEl || cardEl.parentElement;
+                document.querySelectorAll('.card.active-touch').forEach(c => c.classList.remove('active-touch'));
+                cardEl.classList.add('active-touch');
+                window.activeCard = cardEl;
+                renderCardActionBar(cardEl, selectedOrigin);
+            }
+
+            function executeDropToHighlightedSlot(slot) {
+                if (!selectedCard || !selectedOrigin || !slot) return;
+                const isMyFieldOrigin = !!(selectedOrigin.closest && selectedOrigin.closest('#my-front-line, #my-energy-line'));
+                const cardsToMove = isMyFieldOrigin ? Array.from(selectedOrigin.querySelectorAll('.card')) : [selectedCard];
+                if (typeof window.finalizeDrop === 'function') {
+                    window.finalizeDrop(cardsToMove, slot, 'default', selectedOrigin, 0);
+                }
+                clearSelection();
+            }
+
+            function syncBar(info) {
+                if (info) lastTacticalInfo = info;
+                const cur = info || lastTacticalInfo;
+                const activeStep = document.querySelector('.phase-step.active');
+                const phaseText = cur?.phase || (activeStep ? activeStep.textContent.replace('階段', '').trim() : '起始');
+
+                document.querySelectorAll('#mbb-phases .mbb-phase-btn').forEach(btn => {
+                    btn.classList.toggle('active', btn.dataset.phase === phaseText);
+                });
+
+                const nextBtn = document.getElementById('mbb-next-phase');
+                if (nextBtn) {
+                    if (cur && cur.enabled) {
+                        const labels = { '起始': '移動 →', '移動': '主要 →', '主要': '戰鬥 →', '戰鬥': '結束回合' };
+                        nextBtn.textContent = cur.isMyTurn ? (labels[cur.phase] || '下一階段 →') : '對手回合';
+                        nextBtn.disabled = (cur.isFirstPlayer !== null && !cur.isMyTurn);
+                    } else {
+                        nextBtn.textContent = '下一階段 →';
+                        nextBtn.disabled = false;
+                    }
+                }
+
+                const exBtn = document.getElementById('mbb-extra-draw');
+                const quickEx = document.getElementById('btn-quick-extra-draw');
+                if (exBtn) {
+                    const showEx = !!(quickEx && quickEx.style.display !== 'none' && window.uaEngine?.enabled && window.uaEngine.currentPhase === '起始' && window.uaEngine.isMyTurn && !window.uaEngine.usedExtraDraw);
+                    exBtn.classList.toggle('hidden', !showEx);
+                }
+            }
+
+            // 綁定手機桌墊點擊事件（發光格兩段點擊、側邊區域檢索、階段鈕、取消與更多選單）
+            document.addEventListener('DOMContentLoaded', () => {
+                document.querySelectorAll('#mbb-phases .mbb-phase-btn').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const targetPhase = btn.dataset.phase;
+                        const match = Array.from(document.querySelectorAll('.phase-step')).find(s => s.textContent.includes(targetPhase));
+                        if (match) match.click();
+                        clearSelection();
+                    });
+                });
+
+                document.getElementById('mbb-card-cancel')?.addEventListener('click', clearSelection);
+                document.getElementById('mbb-more')?.addEventListener('click', () => toggleMore());
+
+                // 點擊發光卡槽直接放置／突襲／移動；點擊側邊區域（場外/移除/生命/公開）直接開啟檢索
+                document.getElementById('board-viewport')?.addEventListener('click', (e) => {
+                    if (!isMobileMode()) return;
+                    if (e.target.closest('#mobile-battle-bar, #card-magnifier, #bp-menu, #drop-menu, #ua-prompt-modal, #search-modal')) return;
+
+                    const slot = e.target.closest('.slot');
+                    if (slot && selectedCard && (slot.classList.contains('ua-tap-slot-ready') || slot.classList.contains('ua-tap-slot-raid') || slot.classList.contains('ua-tap-slot-move'))) {
+                        e.stopPropagation();
+                        executeDropToHighlightedSlot(slot);
+                        return;
+                    }
+
+                    // 點擊側邊區（場外/移除/生命/公開）在手機直向直接開檢索視窗
+                    const sideZone = e.target.closest('#my-outside-area, #my-remove-area, #my-life-area, #my-public-area, #opp-outside-area, #opp-remove-area, #opp-life-area, #opp-public-area');
+                    if (sideZone && !selectedCard) {
+                        e.stopPropagation();
+                        sideZone.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                        return;
+                    }
+
+                    // 點空白處收起操作列
+                    if (!e.target.closest('.card')) {
+                        clearSelection();
+                        toggleMore(false);
+                    }
+                });
+            });
+
+            window.uaMobileTap = {
+                onCardTapped,
+                clearSelection,
+                syncBar,
+                toggleMore
+            };
         })();

@@ -575,6 +575,39 @@
                     </div>
                 </div>
 
+                <!-- 手機桌墊操作列（僅行動裝置顯示，完全沿用 theme-playmat.css 暖炭灰與牌面白風格） -->
+                <div id="mobile-battle-bar" aria-label="手機桌墊操作列">
+                    <div id="mbb-default" class="mbb-row">
+                        <div class="mbb-phases" id="mbb-phases">
+                            <button type="button" class="mbb-phase-btn active" data-phase="起始">起始</button>
+                            <button type="button" class="mbb-phase-btn" data-phase="移動">移動</button>
+                            <button type="button" class="mbb-phase-btn" data-phase="主要">主要</button>
+                            <button type="button" class="mbb-phase-btn" data-phase="戰鬥">戰鬥</button>
+                        </div>
+                        <div class="mbb-primary-group">
+                            <button type="button" id="mbb-extra-draw" class="mbb-btn mbb-btn-accent hidden" onclick="window.uaEngine && window.uaEngine.executeExtraDraw()">+1抽</button>
+                            <button type="button" id="mbb-next-phase" class="mbb-btn mbb-btn-paper" onclick="window.advanceNextPhase && window.advanceNextPhase()">下一階段 →</button>
+                            <button type="button" id="mbb-undo" class="mbb-btn mbb-btn-icon strict-hidden" onclick="undoLastAction()" title="復原上一步">↩</button>
+                            <button type="button" id="mbb-more" class="mbb-btn mbb-btn-icon" title="更多操作">⋯</button>
+                        </div>
+                    </div>
+                    <div id="mbb-card" class="mbb-card-bar hidden">
+                        <div class="mbb-card-head">
+                            <div id="mbb-card-title" class="mbb-card-title"></div>
+                            <button type="button" id="mbb-card-cancel" class="mbb-btn mbb-btn-mini">取消</button>
+                        </div>
+                        <div id="mbb-card-actions" class="mbb-card-actions"></div>
+                    </div>
+                    <div id="mbb-more-drawer" class="mbb-more-drawer hidden">
+                        <button type="button" class="mbb-btn" onclick="window.uaMobileTap && window.uaMobileTap.toggleMore(false); document.getElementById('btn-chat-toggle')?.click();">聊天室</button>
+                        <button type="button" class="mbb-btn strict-hidden" onclick="window.uaMobileTap && window.uaMobileTap.toggleMore(false); rollDice();">擲骰</button>
+                        <button type="button" class="mbb-btn sandbox-only" onclick="window.uaMobileTap && window.uaMobileTap.toggleMore(false); executeGlobalTouch('d');">抽 1 張</button>
+                        <button type="button" class="mbb-btn sandbox-only" onclick="window.uaMobileTap && window.uaMobileTap.toggleMore(false); executeGlobalTouch('shuffle');">洗牌</button>
+                        <button type="button" class="mbb-btn" onclick="window.uaMobileTap && window.uaMobileTap.toggleMore(false); endTurn();">結束回合</button>
+                        <button type="button" class="mbb-btn mbb-btn-danger" onclick="window.uaMobileTap && window.uaMobileTap.toggleMore(false); document.getElementById('btn-back-builder')?.click();">返回大廳</button>
+                    </div>
+                </div>
+
                 <div class="game-table" id="game-table-inner">
                     <div class="battlefield">
                         <div id="opp-board" class="playmat">
