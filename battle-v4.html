@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d18" />
+  <title>UA 對戰室 V4 — 全自動核心 × 手機直向操作</title>
+  <link rel="stylesheet" href="battle-v4.css" />
+</head>
+<body>
+  <div id="v4-app" class="v4-app">
+    <!-- ==================== 桌機左側：常駐檢視器與戰報 ==================== -->
+    <aside id="v4-desktop-inspector" class="v4-inspector" aria-label="卡片詳情與戰報">
+      <div class="insp-header">
+        <span class="insp-brand">UA V4 ENGINE</span>
+        <div class="insp-lang-toggle">
+          <button id="btn-lang-zh" class="mini-pill active" type="button">繁中</button>
+          <button id="btn-lang-jp" class="mini-pill" type="button">日文</button>
+        </div>
+      </div>
+      <div id="insp-card-view" class="insp-card-view">
+        <div class="insp-empty">點選任一張卡片檢視卡圖、即時 BP 與完整效果</div>
+      </div>
+      <div class="insp-log-section">
+        <div class="insp-log-title">對戰紀錄</div>
+        <div id="insp-log-list" class="insp-log-list"></div>
+      </div>
+    </aside>
+
+    <!-- ==================== 主對戰區（手機直向 100dvh / 桌機中央） ==================== -->
+    <main class="v4-arena">
+      <!-- 1. 對手狀態條 -->
+      <header class="hud-bar hud-opp">
+        <div class="hud-left">
+          <span class="hud-name" id="opp-name-label">AI 對手</span>
+          <span class="pill pill-life" id="opp-life-pill" title="對手生命區">❤ <b id="opp-life-num">7</b></span>
+          <span class="pill pill-energy" id="opp-energy-pill" title="對手產生能源">⚡ 0</span>
+          <span class="ap-dots" id="opp-ap-dots" title="對手 AP"></span>
+        </div>
+        <div class="hud-right">
+          <button class="zone-chip" id="btn-opp-hand" type="button" title="對手手牌數">🃏 <b id="opp-hand-num">0</b></button>
+          <button class="zone-chip" id="btn-opp-deck" type="button" title="對手卡組">📚 <b id="opp-deck-num">0</b></button>
+          <button class="zone-chip clickable" id="btn-opp-outside" type="button" title="檢視對手場外">🪦 <b id="opp-outside-num">0</b></button>
+          <button class="zone-chip clickable" id="btn-opp-remove" type="button" title="檢視對手移除區">🚫 <b id="opp-remove-num">0</b></button>
+        </div>
+      </header>
+
+      <!-- 2. 對手盤面（能源排在上、前線在下） -->
+      <section class="board-half board-opp" aria-label="對手盤面">
+        <div class="board-row row-energy" id="opp-energy-row"></div>
+        <div class="board-row row-front" id="opp-front-row"></div>
+      </section>
+
+      <!-- 3. 中央階段與行動提示列 -->
+      <section class="phase-strip" aria-label="階段與行動列">
+        <div class="phase-meta">
+          <span class="turn-badge" id="turn-badge">T1</span>
+          <div class="phase-pills" id="phase-pills">
+            <span class="p-step" data-phase="START">抽牌</span>
+            <span class="p-step" data-phase="MOVE">移動</span>
+            <span class="p-step" data-phase="MAIN">主要</span>
+            <span class="p-step" data-phase="ATTACK">攻擊</span>
+          </div>
+        </div>
+        <div class="phase-hint" id="phase-hint">準備開始對戰</div>
+        <div class="phase-actions" id="phase-actions">
+          <button id="btn-extra-draw" class="btn-phase btn-sub hidden" type="button">+1抽</button>
+          <button id="btn-cancel-mode" class="btn-phase btn-warn hidden" type="button">✕ 取消</button>
+          <button id="btn-next-phase" class="btn-phase btn-primary" type="button">下一步 ▶</button>
+        </div>
+      </section>
+
+      <!-- 4. 我方盤面（前線在上、能源排在下） -->
+      <section class="board-half board-my" aria-label="我方盤面">
+        <div class="board-row row-front" id="my-front-row"></div>
+        <div class="board-row row-energy" id="my-energy-row"></div>
+      </section>
+
+      <!-- 5. 浮動選中卡片操作列（緊貼手牌上方，不遮蔽盤面） -->
+      <section id="action-tray" class="action-tray hidden" aria-label="卡片操作列">
+        <div class="tray-card-summary" id="tray-card-summary"></div>
+        <div class="tray-buttons" id="tray-buttons"></div>
+      </section>
+
+      <!-- 6. 我方狀態條 + 手牌槽 -->
+      <footer class="my-dock">
+        <div class="hud-bar hud-my">
+          <div class="hud-left">
+            <span class="pill pill-life my" id="my-life-pill" title="我方生命區">❤ <b id="my-life-num">7</b></span>
+            <span class="pill pill-energy my" id="my-energy-pill" title="我方即時產生能源">⚡ 0</span>
+            <span class="ap-dots my" id="my-ap-dots" title="我方 AP"></span>
+          </div>
+          <div class="hud-right">
+            <button class="zone-chip" id="btn-my-deck" type="button" title="我方卡組">📚 <b id="my-deck-num">0</b></button>
+            <button class="zone-chip clickable" id="btn-my-outside" type="button" title="檢視我方場外">🪦 <b id="my-outside-num">0</b></button>
+            <button class="zone-chip clickable" id="btn-my-remove" type="button" title="檢視我方移除區">🚫 <b id="my-remove-num">0</b></button>
+            <button class="icon-btn" id="btn-undo" type="button" title="悔棋（回上一步）">↩</button>
+            <button class="icon-btn" id="btn-judge" type="button" title="手動裁判輔助工具">🛠</button>
+            <button class="icon-btn" id="btn-menu" type="button" title="選單 / 切換牌組">☰</button>
+          </div>
+        </div>
+
+        <div id="my-hand-dock" class="hand-dock" aria-label="我方手牌"></div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- ==================== 動態提示 Toast ==================== -->
+  <div id="v4-toast" class="v4-toast hidden"></div>
+
+  <!-- ==================== 開局 / 選牌大廳彈窗 ==================== -->
+  <div id="setup-modal" class="v4-modal-backdrop">
+    <div class="v4-modal setup-modal">
+      <div class="modal-head">
+        <div>
+          <h1 class="setup-title">Union Arena 對戰室 V4</h1>
+          <p class="setup-sub">純狀態自動引擎 × 8,800+ 全卡池 × 手機直向單手優化</p>
+        </div>
+        <a href="index.html" class="mini-pill link-back">← 返回舊大廳</a>
+      </div>
+
+      <div class="setup-body">
+        <div class="setup-group">
+          <div class="setup-label-row">
+            <label class="setup-label">我方牌組</label>
+            <div class="seg-tabs" data-side="p1">
+              <button type="button" class="seg-btn active" data-tab="tier">環境排表</button>
+              <button type="button" class="seg-btn" data-tab="saved">我的存檔</button>
+              <button type="button" class="seg-btn" data-tab="series">全卡池快組</button>
+            </div>
+          </div>
+          <div id="p1-deck-picker" class="deck-picker-box"></div>
+          <div id="p1-deck-meta" class="deck-meta-line"></div>
+        </div>
+
+        <div class="setup-group">
+          <div class="setup-label-row">
+            <label class="setup-label">對手（AI）牌組</label>
+            <div class="seg-tabs" data-side="p2">
+              <button type="button" class="seg-btn active" data-tab="tier">環境排表</button>
+              <button type="button" class="seg-btn" data-tab="saved">我的存檔</button>
+              <button type="button" class="seg-btn" data-tab="series">全卡池快組</button>
+            </div>
+          </div>
+          <div id="p2-deck-picker" class="deck-picker-box"></div>
+          <div id="p2-deck-meta" class="deck-meta-line"></div>
+        </div>
+
+        <div class="setup-row-2">
+          <div class="setup-col">
+            <label class="setup-label">AI 強度</label>
+            <select id="sel-ai-diff" class="v4-select">
+              <option value="easy">簡單（快速出牌）</option>
+              <option value="normal" selected>普通（平衡思考）</option>
+              <option value="hard">困難（Beam Search 深度算招）</option>
+            </select>
+          </div>
+          <div class="setup-col">
+            <label class="setup-label">先後攻</label>
+            <select id="sel-first-player" class="v4-select">
+              <option value="RANDOM" selected>隨機決定</option>
+              <option value="P1">我方先攻</option>
+              <option value="P2">AI 先攻</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="btn-start-match" class="btn-big btn-start" type="button">⚔ 開始對戰</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 系統選擇彈窗（Mulligan / Trigger / 選目標 / 排序 / MANUAL_ASSIST） ==================== -->
+  <div id="choice-modal" class="v4-modal-backdrop hidden">
+    <div class="v4-modal choice-modal">
+      <div class="modal-head">
+        <div>
+          <div id="choice-badge" class="choice-badge">效果結算</div>
+          <h2 id="choice-title" class="choice-title">請選擇</h2>
+        </div>
+        <button id="btn-choice-peek" class="mini-pill" type="button">👁 看盤面</button>
+      </div>
+      <div id="choice-body" class="choice-body"></div>
+      <div id="choice-foot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 偷看盤面浮動回復鈕 ==================== -->
+  <button id="btn-restore-choice" class="restore-choice-fab hidden" type="button">↩ 回到選擇視窗</button>
+
+  <!-- ==================== 卡片完整詳情彈窗（手機用 / 雙語切換） ==================== -->
+  <div id="detail-modal" class="v4-modal-backdrop hidden">
+    <div class="v4-modal detail-modal">
+      <div class="modal-head">
+        <span id="detail-status-badge" class="choice-badge">卡片詳情</span>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button id="btn-detail-lang" class="mini-pill" type="button">切換 日/中</button>
+          <button id="btn-detail-close" class="mini-pill" type="button">✕ 關閉</button>
+        </div>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 區域檢視抽屜（場外 / 移除區） ==================== -->
+  <div id="zone-drawer-modal" class="v4-modal-backdrop hidden">
+    <div class="v4-modal zone-modal">
+      <div class="modal-head">
+        <h2 id="zone-drawer-title" class="choice-title">區域檢視</h2>
+        <button id="btn-zone-close" class="mini-pill" type="button">✕ 關閉</button>
+      </div>
+      <div id="zone-drawer-body" class="zone-drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 裁判手動輔助抽屜 ==================== -->
+  <div id="judge-modal" class="v4-modal-backdrop hidden">
+    <div class="v4-modal judge-modal">
+      <div class="modal-head">
+        <div>
+          <div class="choice-badge assist">🛠 確定性輔助結算 / 裁判工具</div>
+          <h2 id="judge-title" class="choice-title">手動執行原子動作</h2>
+        </div>
+        <button id="btn-judge-close" class="mini-pill" type="button">✕ 關閉</button>
+      </div>
+      <div id="judge-body" class="judge-body"></div>
+      <div id="judge-foot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 勝負結算彈窗 ==================== -->
+  <div id="gameover-modal" class="v4-modal-backdrop hidden">
+    <div class="v4-modal gameover-modal">
+      <div id="gameover-icon" class="gameover-icon">🏆</div>
+      <h2 id="gameover-title" class="gameover-title">勝利！</h2>
+      <p id="gameover-reason" class="gameover-reason"></p>
+      <div class="modal-foot" style="gap:10px;">
+        <button id="btn-rematch" class="btn-big btn-start" type="button">🔁 再打一局</button>
+        <button id="btn-open-setup" class="btn-big btn-secondary" type="button">換牌組</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 資料與純引擎載入 -->
+  <script src="cards.js"></script>
+  <script src="cards-zh.js"></script>
+  <script src="img-config.js"></script>
+  <script src="ua-v3-catalog.js"></script>
+  <script src="ua-tier-decks-18.js"></script>
+  <script src="ua-engine-v4.js"></script>
+  <script src="battle-v4.js"></script>
+</body>
+</html>

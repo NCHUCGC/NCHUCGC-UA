@@ -903,7 +903,7 @@ window.appScale = 1;
                 }
             });
             
-            document.querySelectorAll('#my-front-line .slot, #opp-front-line .slot').forEach(slot => {
+            document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot, #opp-front-line .slot, #opp-energy-line .slot').forEach(slot => {
                 let tracker = document.createElement('div');
                 tracker.className = 'bp-tracker';
                 tracker.dataset.bp = 0;
@@ -964,21 +964,27 @@ window.appScale = 1;
         };
         
         function updateBpDisplay(slot, bpVal) {
-            let tracker = slot.querySelector('.bp-tracker');
+            let tracker = slot ? slot.querySelector('.bp-tracker') : null;
             if(!tracker) return;
             const numVal = parseInt(bpVal, 10) || 0;
             tracker.dataset.bp = numVal;
-            if(numVal === 0) {
+            let contVal = 0;
+            if (window.uaEngine && window.uaEngine.enabled && typeof window.uaEngine.getContinuousBpDelta === 'function') {
+                const topCard = typeof window.uaEngine.getTopCardInSlot === 'function' ? window.uaEngine.getTopCardInSlot(slot) : null;
+                if (topCard) contVal = window.uaEngine.getContinuousBpDelta(topCard) || 0;
+            }
+            const displayVal = numVal + contVal;
+            if(displayVal === 0) {
                 tracker.classList.remove('active', 'positive', 'negative');
                 tracker.innerText = '';
             } else {
                 tracker.classList.add('active');
-                if(numVal > 0) { 
+                if(displayVal > 0) { 
                     tracker.classList.add('positive'); tracker.classList.remove('negative');
-                    tracker.innerText = `+${numVal}`; 
+                    tracker.innerText = `+${displayVal}`; 
                 } else { 
                     tracker.classList.add('negative'); tracker.classList.remove('positive');
-                    tracker.innerText = `${numVal}`; 
+                    tracker.innerText = `${displayVal}`; 
                 }
             }
         }
@@ -987,13 +993,18 @@ window.appScale = 1;
             if(!window.currentBpSlot) return;
             let slot = window.currentBpSlot;
             let tracker = slot.querySelector('.bp-tracker');
-            let currentBp = parseInt(tracker.dataset.bp) || 0;
+            if(!tracker) return;
+            let currentBp = parseInt(tracker.dataset.bp, 10) || 0;
             
             if(amount === 0) currentBp = 0; 
             else currentBp += amount;
             
             updateBpDisplay(slot, currentBp);
             document.getElementById('bp-menu').style.display = 'none';
+
+            if (window.uaEngine && window.uaEngine.enabled) {
+                window.uaEngine.updateEnergyHUD();
+            }
 
             if (slot.id.includes('my-')) {
                 broadcastMyState(); 
@@ -1245,6 +1256,7 @@ window.appScale = 1;
                     let slot = document.getElementById(data.slotId);
                     if(slot) {
                         updateBpDisplay(slot, data.bp);
+                        if (window.uaEngine && window.uaEngine.enabled) window.uaEngine.updateEnergyHUD();
                         broadcastMyState(); 
                         showCenterAlert('⚔️', 'BP 已變更', `對手調整了你的 BP`, '#b39ddb');
                     }
@@ -1413,7 +1425,7 @@ window.appScale = 1;
             let phaseIndex = activePhaseEl ? Array.from(document.querySelectorAll('.phase-step')).indexOf(activePhaseEl) : 0;
             let markedSlots = Array.from(document.querySelectorAll('.slot.marked')).map(el => el.id);
             let bpStates = {};
-            document.querySelectorAll('#my-front-line .slot').forEach(slot => {
+            document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                 let t = slot.querySelector('.bp-tracker');
                 if (t && t.dataset.bp != 0) bpStates[slot.id] = t.dataset.bp;
             });
@@ -1477,7 +1489,7 @@ window.appScale = 1;
             document.querySelectorAll('.slot.marked').forEach(s => s.classList.remove('marked'));
             (snapshot.markedSlots || []).forEach(id => { let s = document.getElementById(id); if (s) s.classList.add('marked'); });
 
-            document.querySelectorAll('#my-front-line .slot').forEach(slot => {
+            document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                 let bpVal = (snapshot.bpStates && snapshot.bpStates[slot.id]) || 0;
                 updateBpDisplay(slot, bpVal);
             });
@@ -1563,7 +1575,7 @@ window.appScale = 1;
             let markedSlots = Array.from(document.querySelectorAll('.slot.marked')).map(el => el.id);
 
             let bpStates = {};
-            document.querySelectorAll('#my-front-line .slot').forEach(slot => {
+            document.querySelectorAll('#my-front-line .slot, #my-energy-line .slot').forEach(slot => {
                 let t = slot.querySelector('.bp-tracker');
                 if(t && t.dataset.bp != 0) bpStates[slot.id] = t.dataset.bp;
             });
@@ -1669,13 +1681,13 @@ window.appScale = 1;
             }
 
             if(data.bpStates) {
-                document.querySelectorAll('#opp-front-line .slot').forEach(slot => {
+                document.querySelectorAll('#opp-front-line .slot, #opp-energy-line .slot').forEach(slot => {
                     let localId = slot.id.replace('opp-', 'my-');
                     let bpVal = data.bpStates[localId] || 0;
                     updateBpDisplay(slot, bpVal);
                 });
             } else {
-                document.querySelectorAll('#opp-front-line .slot').forEach(slot => updateBpDisplay(slot, 0));
+                document.querySelectorAll('#opp-front-line .slot, #opp-energy-line .slot').forEach(slot => updateBpDisplay(slot, 0));
             }
 
             recalcStacking(document.getElementById('opp-hand-area'));
@@ -1953,6 +1965,18 @@ function createCardDOM(cardData, networkId, isMine) {
                 
                 let isDragging = false, isStackDrag = false, stackCardsData = [];
                 let originalParent = cardElement.parentElement;
+                if (originalParent && originalParent.id === 'board-viewport' && cardElement._dragOriginParent && document.body.contains(cardElement._dragOriginParent)) {
+                    originalParent = cardElement._dragOriginParent;
+                } else if (originalParent && originalParent.id !== 'board-viewport') {
+                    cardElement._dragOriginParent = originalParent;
+                    if (originalParent.id === 'modal-cards-container' && typeof currentModalSourceSlot !== 'undefined' && currentModalSourceSlot) {
+                        cardElement._dragModalSourceSlot = currentModalSourceSlot;
+                    } else {
+                        delete cardElement._dragModalSourceSlot;
+                    }
+                    const sibCards = Array.from(originalParent.children).filter(el => el.classList && el.classList.contains('card'));
+                    cardElement._dragOriginIndex = sibCards.indexOf(cardElement);
+                }
                 const isAutoFieldStack = !!(
                     window.uaEngine && window.uaEngine.enabled &&
                     originalParent && originalParent.classList.contains('slot') &&
@@ -2135,9 +2159,32 @@ function createCardDOM(cardData, networkId, isMine) {
         function finalizeDrop(cards, dropZone, action, originalParent, endX) {
             let processCards = (action.startsWith('bottom')) ? [...cards].reverse() : cards;
 
-            const safeFallbackParent = (originalParent && originalParent.id !== 'board-viewport' && document.body.contains(originalParent))
-                ? originalParent
-                : document.getElementById('my-hand-area');
+            const resolveSafeFallbackParent = (cardEl) => {
+                let candidate = originalParent;
+                if (!candidate || candidate.id === 'board-viewport' || !document.body.contains(candidate)) {
+                    candidate = cardEl && cardEl._dragOriginParent;
+                }
+                if (candidate && candidate.id && candidate.id.includes('modal-')) {
+                    const searchModalEl = document.getElementById('search-modal');
+                    const isModalVisible = searchModalEl && getComputedStyle(searchModalEl).display !== 'none';
+                    if (!isModalVisible) {
+                        if (candidate.id === 'modal-public-container') {
+                            candidate = document.getElementById('my-public-area');
+                        } else if (cardEl && cardEl._dragModalSourceSlot && document.body.contains(cardEl._dragModalSourceSlot)) {
+                            candidate = cardEl._dragModalSourceSlot;
+                        } else if (typeof currentModalSourceSlot !== 'undefined' && currentModalSourceSlot && document.body.contains(currentModalSourceSlot)) {
+                            candidate = currentModalSourceSlot;
+                        } else {
+                            candidate = document.getElementById('my-hand-area');
+                        }
+                    }
+                }
+                if (candidate && candidate.id !== 'board-viewport' && document.body.contains(candidate)) {
+                    return candidate;
+                }
+                return document.getElementById('my-hand-area');
+            };
+            const safeFallbackParent = resolveSafeFallbackParent(processCards[0]);
 
             processCards.forEach(c => {
                 c.classList.remove('dragging', 'stack-glowing');
@@ -2145,6 +2192,8 @@ function createCardDOM(cardData, networkId, isMine) {
                 c.style.opacity = '1';
                 c.style.visibility = 'visible';
                 c.style.transform = '';
+                c.style.transition = '';
+                c.style.pointerEvents = '';
                 delete c.dataset.isSecretDrag; 
 
                 if (dropZone && action !== 'cancel') {
@@ -2191,10 +2240,31 @@ function createCardDOM(cardData, networkId, isMine) {
                     } 
                     else c.style.position = 'absolute'; 
                 } else if (safeFallbackParent) {
-                    safeFallbackParent.appendChild(c);
-                    if(safeFallbackParent.id.includes('hand') || safeFallbackParent.id.includes('look')) { c.style.position = 'relative'; c.style.left = '0'; c.style.top = '0'; } 
-                    else c.style.position = 'absolute';
+                    const isFlexContainer = safeFallbackParent.id.includes('hand') || safeFallbackParent.id.includes('look') || safeFallbackParent.id.includes('modal-');
+                    if (isFlexContainer && typeof c._dragOriginIndex === 'number' && c._dragOriginIndex >= 0) {
+                        const curCards = Array.from(safeFallbackParent.children).filter(el => el !== c && el.classList && el.classList.contains('card'));
+                        const refNode = curCards[c._dragOriginIndex] || null;
+                        safeFallbackParent.insertBefore(c, refNode);
+                    } else {
+                        safeFallbackParent.appendChild(c);
+                    }
+                    if (isFlexContainer) {
+                        c.style.position = 'relative';
+                        c.style.left = '0px';
+                        c.style.top = '0px';
+                        c.style.zIndex = '';
+                        if (safeFallbackParent.id.includes('hand') || safeFallbackParent.id.includes('look')) {
+                            c.classList.remove('is-flipped', 'rest', 'in-life');
+                        }
+                    } else {
+                        c.style.position = 'absolute';
+                        c.style.left = '0px';
+                        c.style.top = '0px';
+                    }
                 }
+                delete c._dragOriginParent;
+                delete c._dragOriginIndex;
+                delete c._dragModalSourceSlot;
             });
             if (dropZone && action !== 'cancel' && !dropZone.id.includes('modal-')) recalcStacking(dropZone); 
             else if (safeFallbackParent && !safeFallbackParent.id.includes('modal-')) recalcStacking(safeFallbackParent);

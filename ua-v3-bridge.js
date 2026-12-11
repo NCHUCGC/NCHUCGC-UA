@@ -564,7 +564,7 @@
   // ==================== 常駐視圖計算（解決 A1 479 張常駐失效 ＋ B1~B8 全部欄位）====================
   function evalContinuousView(engine, cardEl) {
     const empty = {
-      bpDelta: 0, impact: 0, damage: 0, step: false, snipe: false,
+      bpDelta: 0, allyAuraBpDelta: 0, impact: 0, damage: 0, step: false, snipe: false,
       snipeForbiddenMinBp: 0,
       doubleAttack: false, doubleBlock: false, impactNullify: false,
       immuneToBpMinus: false, immuneToOppLeave: false, immuneToOppRetire: false,
@@ -758,7 +758,7 @@
                 if (a.line === 'FRONT' && !inFront) continue;
                 if (a.line === 'ENERGY' && !inEnergy) continue;
                 if (a.filter && !matchesFilter(engine, cardEl, a.filter, provEl, {})) continue;
-                if (a.bpDelta) out.bpDelta += a.bpDelta;
+                if (a.bpDelta) { out.bpDelta += a.bpDelta; out.allyAuraBpDelta += a.bpDelta; }
                 if (a.grantStep) out.step = true;
                 if (a.grantUntargetableSources) addUntargetableSources(a.grantUntargetableSources);
               }

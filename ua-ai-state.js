@@ -1794,7 +1794,7 @@
             this.ap.forEach(a => pushCard(a, a.slotId, '0px', '0px', 1, !a.unlocked, a.isRest, false));
 
             const bpStates = {};
-            FRONT_SLOTS.forEach(slotId => {
+            FRONT_SLOTS.concat(ENERGY_SLOTS).forEach(slotId => {
                 if (this.bpMods[slotId] && this.bpMods[slotId] !== 0) bpStates[slotId] = this.bpMods[slotId];
             });
 
