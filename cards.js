@@ -19928,7 +19928,9 @@ return _CARDS.map(([id, name, sIdx, img, ref]) => {
         id,
         name,
         series: _SERIES[sIdx] || '未知系列',
-        imageUrl: img.startsWith('http') ? img : _IMG + img,
+        imageUrl: (typeof window !== 'undefined' && window.UA_IMG_HELPER)
+            ? window.UA_IMG_HELPER.resolveCardImageUrl(img)
+            : (img.startsWith('http') ? img : _IMG + img),
         type: d.type,
         color: d.color,
         rarity: d.rarity,
